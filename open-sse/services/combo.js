@@ -9,12 +9,28 @@ import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { parseModel } from "./model.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
 import { peekStreamForContent, reconstructStream, isNoRetryFinish } from "./emptyFailover.js";
+import { parseSSELine } from "../utils/streamHelpers.js";
 import {
   getStickyComboModel,
   setStickyComboModel,
   clearStickyComboSession,
   orderModelsByChoice,
 } from "./systemoneRouter.js";
+
+// Preserve a nested combo's resolved leaf; otherwise stamp the selected member.
+function stampComboModel(response, modelStr) {
+  if (!response.ok) return response;
+  const resolved = modelStr.includes("/") ? modelStr : response.headers.get("x-model-id");
+  if (!resolved || !resolved.includes("/")) return response;
+  try {
+    response.headers.set("x-model-id", resolved);
+    return response;
+  } catch {
+    const headers = new Headers(response.headers);
+    headers.set("x-model-id", resolved);
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
+}
 
 // Peek a 2xx combo response for real content. Returns null for non-SSE responses (leave
 // them untouched). For SSE, returns { outcome: "content"|"empty", finishReason, response }
@@ -23,10 +39,22 @@ async function peekComboResponse(result, log) {
   const ct = (result.headers.get("content-type") || "").toLowerCase();
   if (!result.body || !ct.includes("text/event-stream")) return null;
   const peeked = await peekStreamForContent(result.body);
+  const headers = new Headers(result.headers);
+  const claimed = headers.get("x-model-id");
+  if (claimed) {
+    const bytes = new Uint8Array(peeked.head.reduce((size, chunk) => size + chunk.length, 0));
+    let offset = 0;
+    for (const chunk of peeked.head) { bytes.set(chunk, offset); offset += chunk.length; }
+    for (const line of new TextDecoder().decode(bytes).split("\n")) {
+      const model = parseSSELine(line.trimStart())?.model;
+      const bareClaimed = claimed.slice(claimed.indexOf("/") + 1);
+      if (model && model !== claimed && model !== bareClaimed) { headers.delete("x-model-id"); break; }
+    }
+  }
   const response = new Response(reconstructStream(peeked.head, peeked.reader, peeked.pendingRead), {
     status: result.status,
     statusText: result.statusText,
-    headers: result.headers,
+    headers,
   });
   return { outcome: peeked.outcome, trigger: peeked.trigger, finishReason: peeked.finishReason, timedOut: peeked.timedOut, response };
 }
@@ -556,12 +584,12 @@ export async function handleComboChat({
           }
 
           log.info("COMBO", `Model ${modelStr} succeeded`);
-          return result;
+          return stampComboModel(result, modelStr);
         }
 
         if (peeked.outcome === "content") {
           log.info("COMBO", `Model ${modelStr} succeeded (trigger=${peeked.trigger})`);
-          return peeked.response;
+          return stampComboModel(peeked.response, modelStr);
         }
 
         // Empty generation. Fall through to the next candidate unless this is a legitimately
@@ -571,7 +599,7 @@ export async function handleComboChat({
         const isLast = i === rotatedModels.length - 1;
         if (isNoRetryFinish(peeked.finishReason) || isLast) {
           log.warn("COMBO", `Model ${modelStr} returned empty (${reasonLabel}) — ${isNoRetryFinish(peeked.finishReason) ? "no-retry class" : "last candidate"}, returning as-is`);
-          return peeked.response;
+          return stampComboModel(peeked.response, modelStr);
         }
 
         log.warn("COMBO", `Model ${modelStr} returned empty (${reasonLabel}) — falling through to next candidate`);
@@ -873,7 +901,7 @@ export async function handleFusionChat({ body, models, handleSingleModel, log, c
 
   // A single-model fusion has nothing to fuse — just answer directly.
   if (panel.length === 1) {
-    return handleSingleModel(body, panel[0]);
+    return stampComboModel(await handleSingleModel(body, panel[0]), panel[0]);
   }
 
   const cfg = { ...FUSION_DEFAULTS, ...(tuning || {}) };
@@ -933,13 +961,13 @@ export async function handleFusionChat({ body, models, handleSingleModel, log, c
   }
   if (answers.length === 1) {
     log.info("FUSION", `Only ${answers[0].model} succeeded — answering directly (no fusion)`);
-    return handleSingleModel(body, answers[0].model);
+    return stampComboModel(await handleSingleModel(body, answers[0].model), answers[0].model);
   }
 
   // 4. Judge analyzes + writes one final answer (streams to client if requested).
   const judgeBody = appendUserTurn(body, buildJudgePrompt(answers));
   log.info("FUSION", `Judging ${answers.length} answers with ${judge}`);
-  return handleSingleModel(judgeBody, judge);
+  return stampComboModel(await handleSingleModel(judgeBody, judge), judge);
 }
 
 export {
