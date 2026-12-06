@@ -14,6 +14,7 @@ import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
+import { resolveSystemoneHopCredentials } from "../services/systemoneCredentials.js";
 import { saveRequestUsage, saveRequestDetail } from "@/lib/usageDb.js";
 import { AI_PROVIDERS } from "@/shared/constants/providers.js";
 
@@ -39,7 +40,7 @@ function persistSystemoneTelemetry({
   const servedProvider = result.servedBy?.provider || requestedProvider;
   const servedModel = result.servedBy?.model || requestedModel;
   const didFailover = Boolean(result.servedBy?.failover);
-  const effectiveConnectionId = didFailover ? undefined : connectionId;
+  const effectiveConnectionId = didFailover ? result.servedConnectionId : connectionId;
   const meta = didFailover
     ? {
         servedBy: `${servedProvider}/${servedModel}`,
@@ -47,6 +48,9 @@ function persistSystemoneTelemetry({
         requestedProvider: result.servedBy?.failoverFrom?.provider || requestedProvider,
         requestedModel: result.servedBy?.failoverFrom?.model || requestedModel,
         failoverReason: result.servedBy?.failoverFrom?.reason || null,
+        ...(Array.isArray(result.servedBy?.failoverChain) && result.servedBy.failoverChain.length > 0
+          ? { failoverChain: result.servedBy.failoverChain }
+          : {}),
       }
     : {
         servedBy: `${servedProvider}/${servedModel}`,
@@ -175,6 +179,7 @@ export async function handleSystemone(request) {
       body,
       modelInfo: { provider, model },
       credentials: null,
+      resolveCredentials: resolveSystemoneHopCredentials,
       log,
       signal: request?.signal,
     });

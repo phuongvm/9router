@@ -50,6 +50,6 @@ describe("OpenCode Go System One", () => {
     expect(init.headers["x-opencode-session"]).toBeUndefined();
     expect(JSON.parse(init.body)).toEqual({ ...request, model });
     expect(await result.response.json()).toEqual(reply);
-    expect(result.usage).toEqual({ prompt_tokens: 23, completion_tokens: 4 });
+    expect(result.usage).toEqual({ prompt_tokens: 23, completion_tokens: 4, total_tokens: 27 });
   });
 });

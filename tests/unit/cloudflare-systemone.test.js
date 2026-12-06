@@ -241,7 +241,7 @@ describe("handleSystemoneCore response envelope", () => {
       { apiKey: "k", providerSpecificData: { accountId: "acc" } },
     );
     expect(json).toEqual({ model: "clef-flash", answers, usage });
-    expect(result.usage).toEqual({ prompt_tokens: 162, completion_tokens: 0 });
+    expect(result.usage).toEqual({ prompt_tokens: 162, completion_tokens: 0, total_tokens: 162 });
   });
 
   it("forwards an unwrapped System One body untouched", async () => {

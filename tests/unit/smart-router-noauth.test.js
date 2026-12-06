@@ -12,8 +12,10 @@ import * as logger from "@/sse/utils/logger.js";
 import * as systemoneCore from "open-sse/handlers/systemoneCore.js";
 import { resolveSmartChoice } from "@/sse/services/systemoneRouter.js";
 import { handleSystemone } from "@/sse/handlers/systemone.js";
+import { resolveSystemoneHopCredentials } from "@/sse/services/systemoneCredentials.js";
 
 const OLLAYA_HOST = "192.168.100.130:11435";
+const OPENROUTER_URL = "openrouter.ai/api/v1/systemone";
 const ZEN_URL = "opencode.ai/zen/v1/systemone";
 
 function createAbortablePendingFetch(onSignal) {
@@ -54,6 +56,30 @@ describe("Smart Router NoAuth & Ollaya Dispatch (Ticket 01)", () => {
     expect(AI_PROVIDERS.laya).toBeDefined();
     expect(AI_PROVIDERS.laya.noAuth).toBe(true);
     expect(AI_PROVIDERS.laya.authType).toBe("none");
+  });
+
+  it("resolveSystemoneHopCredentials resolves/refreshes keys read-only and fails open to null on errors", async () => {
+    const getCredsSpy = vi.spyOn(authService, "getProviderCredentials");
+    const refreshSpy = vi.spyOn(tokenRefreshService, "checkAndRefreshToken");
+    const markUnavailSpy = vi.spyOn(authService, "markAccountUnavailable");
+
+    getCredsSpy.mockResolvedValueOnce({ connectionId: "conn-1", apiKey: "raw-key" });
+    refreshSpy.mockResolvedValueOnce({ connectionId: "conn-1", apiKey: "refreshed-key" });
+    await expect(
+      resolveSystemoneHopCredentials("openrouter", "perplexity/pplx-decider-v1.3:free")
+    ).resolves.toEqual({ connectionId: "conn-1", apiKey: "refreshed-key" });
+
+    getCredsSpy.mockResolvedValueOnce({ allRateLimited: true });
+    await expect(
+      resolveSystemoneHopCredentials("openrouter", "perplexity/pplx-decider-v1.3:free")
+    ).resolves.toEqual({ allRateLimited: true });
+
+    getCredsSpy.mockRejectedValueOnce(new Error("SQLite DB uninitialized"));
+    await expect(
+      resolveSystemoneHopCredentials("openrouter", "perplexity/pplx-decider-v1.3:free")
+    ).resolves.toBeNull();
+
+    expect(markUnavailSpy).not.toHaveBeenCalled();
   });
 
   it("dispatches resolveSmartChoice for ollaya without requiring database credentials", async () => {
@@ -223,18 +249,117 @@ describe("Smart Router NoAuth & Ollaya Dispatch (Ticket 01)", () => {
     );
   });
 
-  it("records opencode-zen/jev-1.13-free servedBy telemetry when resolveSmartChoice fails over from local ollaya", async () => {
+  it("injects OpenRouter Hop 1 credentials in resolveSmartChoice and attributes telemetry to openrouter/perplexity/pplx-decider-v1.3:free", async () => {
     const mockLog = { debug: vi.fn(), warn: vi.fn(), info: vi.fn() };
     vi.spyOn(modelService, "getModelInfo").mockResolvedValue({
       provider: "ollaya",
       model: "pplx-decider:flash-fp16",
     });
+    const getCredsSpy = vi.spyOn(authService, "getProviderCredentials").mockResolvedValue({
+      connectionId: "conn-or-smart-1",
+      connectionName: "openrouter-main",
+      apiKey: "sk-or-smart-raw",
+    });
+    const refreshSpy = vi.spyOn(tokenRefreshService, "checkAndRefreshToken").mockResolvedValue({
+      connectionId: "conn-or-smart-1",
+      connectionName: "openrouter-main",
+      apiKey: "sk-or-smart-refreshed",
+    });
+    const markUnavailSpy = vi.spyOn(authService, "markAccountUnavailable").mockResolvedValue({ shouldFallback: true });
+    const mockUsageSave = vi.spyOn(usageDb, "saveRequestUsage").mockResolvedValue({});
+    const mockDetailSave = vi.spyOn(usageDb, "saveRequestDetail").mockResolvedValue({});
+
+    const fetchMock = vi.fn(async (url, init) => {
+      if (url.includes(OLLAYA_HOST)) {
+        throw new Error(`connect ECONNREFUSED ${OLLAYA_HOST}`);
+      }
+      if (url.includes(OPENROUTER_URL)) {
+        expect(init.headers.Authorization).toBe("Bearer sk-or-smart-refreshed");
+        expect(JSON.parse(init.body).model).toBe("perplexity/pplx-decider-v1.3:free");
+        return new Response(
+          JSON.stringify({
+            model: "perplexity/pplx-decider-v1.3:free",
+            answers: {
+              route: {
+                type: "choice",
+                choice: "ds/deepseek-v4",
+                confidence: 0.96,
+                probabilities: { "ds/deepseek-v4": 0.96, "cx/gpt-5-mini": 0.04 },
+              },
+            },
+            usage: { prompt_tokens: 61, completion_tokens: 8 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await resolveSmartChoice({
+      body: { messages: [{ role: "user", content: "Route via OpenRouter Hop 1" }] },
+      models: ["cx/gpt-5-mini", "ds/deepseek-v4"],
+      routerModel: "ollaya/pplx-decider:flash-fp16",
+      log: mockLog,
+      timeoutMs: 2000,
+    });
+
+    expect(result?.choice).toBe("ds/deepseek-v4");
+    expect(getCredsSpy).toHaveBeenCalledWith("openrouter", expect.any(Set), "perplexity/pplx-decider-v1.3:free");
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+    expect(markUnavailSpy).not.toHaveBeenCalled();
+
+    const expectedMeta = {
+      servedBy: "openrouter/perplexity/pplx-decider-v1.3:free",
+      failover: true,
+      requestedProvider: "ollaya",
+      requestedModel: "pplx-decider:flash-fp16",
+      failoverReason: expect.stringContaining("unreachable at"),
+    };
+    expect(mockUsageSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "openrouter",
+        model: "perplexity/pplx-decider-v1.3:free",
+        connectionId: "conn-or-smart-1",
+        endpoint: "/internal/smart-router",
+        status: "success",
+        meta: expectedMeta,
+      })
+    );
+    expect(mockDetailSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "openrouter",
+        model: "perplexity/pplx-decider-v1.3:free",
+        connectionId: "conn-or-smart-1",
+        status: "success",
+        meta: expectedMeta,
+      })
+    );
+    expect(mockUsageSave.mock.calls[0][0].meta).not.toHaveProperty("failoverChain");
+  });
+
+  it.each([
+    { label: "missing credentials", creds: null, expectedHop1Reason: "no credentials available" },
+    { label: "rate-limited credentials", creds: { allRateLimited: true }, expectedHop1Reason: "all credentials rate limited" },
+    { label: "HTTP 429", creds: { connectionId: "conn-or-smart-1", apiKey: "sk-or-rate-limited" }, orStatus: 429, expectedHop1Reason: "returned status 429" },
+  ])("records opencode-zen/jev-1.13-free servedBy and meta.failoverChain when resolveSmartChoice cascades past OpenRouter Hop 1 ($label) without calling markAccountUnavailable", async ({ creds, orStatus, expectedHop1Reason }) => {
+    const mockLog = { debug: vi.fn(), warn: vi.fn(), info: vi.fn() };
+    vi.spyOn(modelService, "getModelInfo").mockResolvedValue({
+      provider: "ollaya",
+      model: "pplx-decider:flash-fp16",
+    });
+    vi.spyOn(authService, "getProviderCredentials").mockResolvedValue(creds);
+    vi.spyOn(tokenRefreshService, "checkAndRefreshToken").mockImplementation(async (_p, c) => c);
+    const markUnavailSpy = vi.spyOn(authService, "markAccountUnavailable").mockResolvedValue({ shouldFallback: true });
     const mockUsageSave = vi.spyOn(usageDb, "saveRequestUsage").mockResolvedValue({});
     const mockDetailSave = vi.spyOn(usageDb, "saveRequestDetail").mockResolvedValue({});
 
     const fetchMock = vi.fn(async (url) => {
       if (url.includes(OLLAYA_HOST)) {
         throw new Error(`connect ECONNREFUSED ${OLLAYA_HOST}`);
+      }
+      if (orStatus && url.includes(OPENROUTER_URL)) {
+        return new Response(JSON.stringify({ error: { message: "Rate limit exceeded: free-models-per-min" } }), { status: orStatus });
       }
       if (url.includes(ZEN_URL)) {
         return new Response(
@@ -258,7 +383,7 @@ describe("Smart Router NoAuth & Ollaya Dispatch (Ticket 01)", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const result = await resolveSmartChoice({
-      body: { messages: [{ role: "user", content: "Route after local failover" }] },
+      body: { messages: [{ role: "user", content: "Route after 2-hop failover" }] },
       models: ["cx/gpt-5-mini", "ds/deepseek-v4"],
       routerModel: "ollaya/pplx-decider:flash-fp16",
       log: mockLog,
@@ -266,17 +391,32 @@ describe("Smart Router NoAuth & Ollaya Dispatch (Ticket 01)", () => {
     });
 
     expect(result?.choice).toBe("ds/deepseek-v4");
+    expect(markUnavailSpy).not.toHaveBeenCalled();
+
     const expectedMeta = {
       servedBy: "opencode-zen/jev-1.13-free",
       failover: true,
       requestedProvider: "ollaya",
       requestedModel: "pplx-decider:flash-fp16",
       failoverReason: expect.stringContaining("unreachable at"),
+      failoverChain: [
+        {
+          provider: "ollaya",
+          model: "pplx-decider:flash-fp16",
+          reason: expect.stringContaining("unreachable at"),
+        },
+        {
+          provider: "openrouter",
+          model: "perplexity/pplx-decider-v1.3:free",
+          reason: expectedHop1Reason,
+        },
+      ],
     };
     expect(mockUsageSave).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: "opencode-zen",
         model: "jev-1.13-free",
+        connectionId: undefined,
         endpoint: "/internal/smart-router",
         status: "success",
         meta: expectedMeta,
@@ -286,6 +426,7 @@ describe("Smart Router NoAuth & Ollaya Dispatch (Ticket 01)", () => {
       expect.objectContaining({
         provider: "opencode-zen",
         model: "jev-1.13-free",
+        connectionId: undefined,
         status: "success",
         meta: expectedMeta,
       })
@@ -381,23 +522,34 @@ describe("Smart Router NoAuth & Ollaya Dispatch (Ticket 01)", () => {
     expect(warnSpy).not.toHaveBeenCalledWith("SYSTEMONE", expect.stringContaining("Failing over to"));
   });
 
-  it("records opencode-zen/jev-1.13-free servedBy telemetry when handleSystemone fails over from local ollaya", async () => {
+  it("routes handleSystemone >8K HTTP 422 context overflow from local ollaya to OpenRouter Hop 1 and attributes telemetry", async () => {
     vi.spyOn(localDb, "getSettings").mockResolvedValue({ requireApiKey: false });
     vi.spyOn(modelService, "getModelInfo").mockResolvedValue({
       provider: "ollaya",
       model: "pplx-decider:flash-fp16",
     });
+    vi.spyOn(authService, "getProviderCredentials").mockResolvedValue({
+      connectionId: "conn-or-sys1",
+      connectionName: "openrouter-main",
+      apiKey: "sk-or-sys1-redacted",
+    });
+    vi.spyOn(tokenRefreshService, "checkAndRefreshToken").mockImplementation(async (_p, creds) => creds);
+    const markUnavailSpy = vi.spyOn(authService, "markAccountUnavailable").mockResolvedValue({ shouldFallback: true });
     const mockUsageSave = vi.spyOn(usageDb, "saveRequestUsage").mockResolvedValue({});
     const mockDetailSave = vi.spyOn(usageDb, "saveRequestDetail").mockResolvedValue({});
 
-    const fetchMock = vi.fn(async (url) => {
-      if (url.includes(OLLAYA_HOST)) throw new Error(`connect ECONNREFUSED ${OLLAYA_HOST}`);
-      if (url.includes(ZEN_URL)) {
+    const overflowMsg = 'question "q" needs 10081 tokens with the state, over the 8192-token limit';
+    const fetchMock = vi.fn(async (url, init) => {
+      if (url.includes(OLLAYA_HOST)) {
+        return new Response(JSON.stringify({ error: overflowMsg, code: "INVALID_REQUEST" }), { status: 422 });
+      }
+      if (url.includes(OPENROUTER_URL)) {
+        expect(init.headers.Authorization).toBe("Bearer sk-or-sys1-redacted");
         return new Response(
           JSON.stringify({
-            model: "jev-1.13-free",
-            answers: { q: { type: "noul", noul: 0.88 } },
-            usage: { input_tokens: 33, output_tokens: 9 },
+            model: "perplexity/pplx-decider-v1.3:free",
+            answers: { q: { type: "noul", noul: 0.92 } },
+            usage: { prompt_tokens: 10081, completion_tokens: 12 },
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         );
@@ -411,13 +563,92 @@ describe("Smart Router NoAuth & Ollaya Dispatch (Ticket 01)", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         model: "ollaya/pplx-decider:flash-fp16",
-        state: "Direct endpoint failover",
+        state: "x".repeat(40000),
+        questions: { q: { type: "noul", instructions: "Assess >8K payload" } },
+      }),
+    });
+
+    const response = await handleSystemone(req);
+    expect(response.status).toBe(200);
+    expect(markUnavailSpy).not.toHaveBeenCalled();
+
+    const expectedMeta = {
+      servedBy: "openrouter/perplexity/pplx-decider-v1.3:free",
+      failover: true,
+      requestedProvider: "ollaya",
+      requestedModel: "pplx-decider:flash-fp16",
+      failoverReason: `returned status 422 (context overflow: ${overflowMsg})`,
+    };
+    expect(mockUsageSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "openrouter",
+        model: "perplexity/pplx-decider-v1.3:free",
+        connectionId: "conn-or-sys1",
+        endpoint: "/v1/systemone",
+        status: "success",
+        meta: expectedMeta,
+      })
+    );
+    expect(mockDetailSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "openrouter",
+        model: "perplexity/pplx-decider-v1.3:free",
+        connectionId: "conn-or-sys1",
+        status: "success",
+        meta: expectedMeta,
+      })
+    );
+    expect(mockUsageSave.mock.calls[0][0].meta).not.toHaveProperty("failoverChain");
+  });
+
+  it.each([
+    { label: "missing credentials", creds: null, expectedHop1Reason: "no credentials available" },
+    { label: "rate-limited credentials", creds: { allRateLimited: true }, expectedHop1Reason: "all credentials rate limited" },
+    { label: "HTTP 429", creds: { connectionId: "conn-or-sys1", apiKey: "sk-or-429" }, orStatus: 429, expectedHop1Reason: "returned status 429" },
+  ])("records opencode-zen/jev-1.13-free servedBy and meta.failoverChain when handleSystemone cascades past OpenRouter Hop 1 ($label) without calling markAccountUnavailable", async ({ creds, orStatus, expectedHop1Reason }) => {
+    vi.spyOn(localDb, "getSettings").mockResolvedValue({ requireApiKey: false });
+    vi.spyOn(modelService, "getModelInfo").mockResolvedValue({
+      provider: "ollaya",
+      model: "pplx-decider:flash-fp16",
+    });
+    vi.spyOn(authService, "getProviderCredentials").mockResolvedValue(creds);
+    vi.spyOn(tokenRefreshService, "checkAndRefreshToken").mockImplementation(async (_p, c) => c);
+    const markUnavailSpy = vi.spyOn(authService, "markAccountUnavailable").mockResolvedValue({ shouldFallback: true });
+    const mockUsageSave = vi.spyOn(usageDb, "saveRequestUsage").mockResolvedValue({});
+    const mockDetailSave = vi.spyOn(usageDb, "saveRequestDetail").mockResolvedValue({});
+
+    const fetchMock = vi.fn(async (url) => {
+      if (url.includes(OLLAYA_HOST)) throw new Error(`connect ECONNREFUSED ${OLLAYA_HOST}`);
+      if (orStatus && url.includes(OPENROUTER_URL)) {
+        return new Response(JSON.stringify({ error: { message: "Rate limit exceeded" } }), { status: orStatus });
+      }
+      if (url.includes(ZEN_URL)) {
+        return new Response(
+          JSON.stringify({
+            model: "jev-1.13-free",
+            answers: { q: { type: "noul", noul: 0.88 } },
+            usage: { input_tokens: 33, output_tokens: 9 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      throw new Error(`OpenRouter should have been skipped: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const req = new Request("http://localhost:20128/v1/systemone", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "ollaya/pplx-decider:flash-fp16",
+        state: "Direct endpoint 2-hop failover",
         questions: { q: { type: "noul", instructions: "Assess" } },
       }),
     });
 
     const response = await handleSystemone(req);
     expect(response.status).toBe(200);
+    expect(markUnavailSpy).not.toHaveBeenCalled();
 
     const expectedMeta = {
       servedBy: "opencode-zen/jev-1.13-free",
@@ -425,11 +656,24 @@ describe("Smart Router NoAuth & Ollaya Dispatch (Ticket 01)", () => {
       requestedProvider: "ollaya",
       requestedModel: "pplx-decider:flash-fp16",
       failoverReason: expect.stringContaining("unreachable at"),
+      failoverChain: [
+        {
+          provider: "ollaya",
+          model: "pplx-decider:flash-fp16",
+          reason: expect.stringContaining("unreachable at"),
+        },
+        {
+          provider: "openrouter",
+          model: "perplexity/pplx-decider-v1.3:free",
+          reason: expectedHop1Reason,
+        },
+      ],
     };
     expect(mockUsageSave).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: "opencode-zen",
         model: "jev-1.13-free",
+        connectionId: undefined,
         endpoint: "/v1/systemone",
         status: "success",
         meta: expectedMeta,
@@ -439,6 +683,7 @@ describe("Smart Router NoAuth & Ollaya Dispatch (Ticket 01)", () => {
       expect.objectContaining({
         provider: "opencode-zen",
         model: "jev-1.13-free",
+        connectionId: undefined,
         status: "success",
         meta: expectedMeta,
       })
@@ -486,6 +731,18 @@ describe("SQLite persistence round-trip for usageHistory.meta and requestDetails
       requestedProvider: "ollaya",
       requestedModel: "pplx-decider:flash-fp16",
       failoverReason: "timed out after 5000ms at http://192.168.100.130:11435/v1/systemone",
+      failoverChain: [
+        {
+          provider: "ollaya",
+          model: "pplx-decider:flash-fp16",
+          reason: "timed out after 5000ms at http://192.168.100.130:11435/v1/systemone",
+        },
+        {
+          provider: "openrouter",
+          model: "perplexity/pplx-decider-v1.3:free",
+          reason: "returned status 429",
+        },
+      ],
     };
 
     await usageRepo.saveRequestUsage({

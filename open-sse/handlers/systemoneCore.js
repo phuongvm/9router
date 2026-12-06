@@ -3,7 +3,11 @@ import { HTTP_STATUS, FETCH_CONNECT_TIMEOUT_MS } from "../config/runtimeConfig.j
 import { PROVIDER_MEDIA } from "../providers/index.js";
 import { getModelMeta, getModelUpstreamId } from "../config/providerModels.js";
 import { generateSessionId } from "../executors/opencode-zen.js";
-import { SYSTEMONE_FAILOVER, SYSTEMONE_OPENCODE_PROVIDERS } from "../config/systemoneConfig.js";
+import {
+  SYSTEMONE_FAILOVER,
+  SYSTEMONE_OPENCODE_PROVIDERS,
+  isSystemoneContextOverflowError,
+} from "../config/systemoneConfig.js";
 
 function createAttemptSignal(callerSignal, timeoutMs) {
   const controller = new AbortController();
@@ -45,21 +49,6 @@ function createAttemptSignal(callerSignal, timeoutMs) {
       }
     },
   };
-}
-
-// Take the configured next hop (config/systemoneConfig.js) for a failed local engine.
-function failover({ provider, model, reason, body, log, onRequestSuccess, signal, failoverFrom }) {
-  const { label, next } = SYSTEMONE_FAILOVER[provider];
-  log?.warn?.("SYSTEMONE", `Local ${label} ${reason}. Failing over to ${next.provider}/${next.model}`);
-  return handleSystemoneCore({
-    body: { ...body, model: next.model },
-    modelInfo: { provider: next.provider, model: next.model },
-    credentials: next.credentials,
-    log,
-    onRequestSuccess,
-    signal,
-    failoverFrom: failoverFrom || { provider, model, reason },
-  });
 }
 
 function isPlainObject(value) {
@@ -119,28 +108,29 @@ export function buildSystemoneUrl(override, cfg) {
  * are forwarded untouched (decision models have no chat translation layer), except that
  * Cloudflare's { result } envelope is unwrapped.
  *
- * @returns {Promise<{ success: boolean, response: Response, usage?: object, servedBy?: object, aborted?: boolean, status?: number, error?: string }>}
+ * @returns {Promise<{ success: boolean, response: Response, usage?: object, servedBy?: object, servedConnectionId?: string, aborted?: boolean, status?: number, error?: string }>}
  */
 export async function handleSystemoneCore({
   body,
   modelInfo,
   credentials,
+  resolveCredentials = null,
   log,
   onRequestSuccess,
   signal,
   failoverFrom = null,
 }) {
   const { provider, model, upstreamModelId: customUpstreamModelId, payloadShape: customPayloadShape } = modelInfo;
-  const cfg = PROVIDER_MEDIA[provider]?.systemoneConfig;
-  let targetUrl = buildSystemoneUrl(credentials?.providerSpecificData?.baseUrl, cfg);
-  if (!targetUrl) {
+  const initialCfg = PROVIDER_MEDIA[provider]?.systemoneConfig;
+  let initialTargetUrl = buildSystemoneUrl(credentials?.providerSpecificData?.baseUrl, initialCfg);
+  if (!initialTargetUrl) {
     return createErrorResult(
       HTTP_STATUS.BAD_REQUEST,
       `Provider '${provider}' does not support System One.`
     );
   }
   // Cloudflare-style endpoints embed the account and model in the path.
-  if (targetUrl.includes("{accountId}")) {
+  if (initialTargetUrl.includes("{accountId}")) {
     const accountId = credentials?.providerSpecificData?.accountId;
     if (!accountId) {
       return createErrorResult(
@@ -148,10 +138,10 @@ export async function handleSystemoneCore({
         `Provider '${provider}' requires accountId in providerSpecificData.`
       );
     }
-    targetUrl = targetUrl.replace("{accountId}", accountId);
+    initialTargetUrl = initialTargetUrl.replace("{accountId}", accountId);
   }
-  if (targetUrl.includes("{model}")) {
-    targetUrl = targetUrl.replace(/\{model\}/g, model);
+  if (initialTargetUrl.includes("{model}")) {
+    initialTargetUrl = initialTargetUrl.replace(/\{model\}/g, model);
   }
 
   // Validate input at the trust boundary; field/question schema details are upstream's job.
@@ -168,131 +158,292 @@ export async function handleSystemoneCore({
     };
   }
 
-  // noAuth free lanes carry accessToken from the credential stub.
-  const token = credentials?.apiKey || credentials?.accessToken;
-  const headers = {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...(cfg.headers || {}),
-    // Zen lanes expect the official client session header; other providers don't need it.
-    ...(SYSTEMONE_OPENCODE_PROVIDERS.has(provider) ? { "x-opencode-session": generateSessionId() } : {}),
-  };
-  // Cloudflare validates the body model as a short selector (e.g. "clef", "clef-omni", "clairic"), not the full id.
   const customSelector = typeof customUpstreamModelId === "string" && customUpstreamModelId.trim()
     ? customUpstreamModelId.trim()
     : null;
-  const requestBody = { ...body, model: customSelector || getModelUpstreamId(provider, model) || model };
-
-  log?.debug?.("SYSTEMONE", `${provider.toUpperCase()} | ${model}`);
 
   const failoverCfg = SYSTEMONE_FAILOVER[provider];
-  const providerTimeoutMs = failoverCfg?.timeoutMs ?? FETCH_CONNECT_TIMEOUT_MS;
-  const attempt = createAttemptSignal(signal, providerTimeoutMs);
+  const configuredHops = Array.isArray(failoverCfg?.hops)
+    ? failoverCfg.hops
+    : failoverCfg?.next
+      ? [failoverCfg.next]
+      : [];
 
-  let providerResponse;
-  try {
-    providerResponse = await fetch(targetUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(requestBody),
-      signal: attempt.signal,
-    });
-  } catch (error) {
-    if (signal?.aborted) {
-      log?.debug?.("SYSTEMONE", "Request aborted by caller");
-      return {
-        ...createErrorResult(
-          HTTP_STATUS.REQUEST_TIMEOUT,
-          error?.message || "System One request aborted"
-        ),
-        aborted: true,
-      };
-    }
-    if (failoverCfg) {
-      const isTimeout = attempt.didTimeout() || error?.name === "TimeoutError";
-      const reason = isTimeout
-        ? `timed out after ${providerTimeoutMs}ms at ${targetUrl}`
-        : `unreachable at ${targetUrl} (${error.message})`;
-      return failover({
-        provider,
-        model,
-        reason,
-        body,
-        log,
-        onRequestSuccess,
-        signal,
-        failoverFrom,
-      });
-    }
-    const errMsg = formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY);
-    log?.debug?.("SYSTEMONE", `Fetch error: ${errMsg}`);
-    return createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg);
-  } finally {
-    attempt.cleanup();
-  }
-
-  if (!providerResponse.ok) {
-    if (signal?.aborted) {
-      return {
-        ...createErrorResult(HTTP_STATUS.REQUEST_TIMEOUT, "System One request aborted"),
-        aborted: true,
-      };
-    }
-    if (failoverCfg?.statuses.includes(providerResponse.status)) {
-      return failover({
-        provider,
-        model,
-        reason: `returned status ${providerResponse.status}`,
-        body,
-        log,
-        onRequestSuccess,
-        signal,
-        failoverFrom,
-      });
-    }
-    const { statusCode, message } = await parseUpstreamError(providerResponse);
-    const errMsg = formatProviderError(new Error(message), provider, model, statusCode);
-    log?.debug?.("SYSTEMONE", `Provider error: ${errMsg}`);
-    return createErrorResult(statusCode, errMsg);
-  }
-
-  let responseBody;
-  try {
-    responseBody = await providerResponse.json();
-  } catch {
-    return createErrorResult(HTTP_STATUS.BAD_GATEWAY, `Invalid JSON response from ${provider}`);
-  }
-
-  // Cloudflare's REST API wraps the answer as { result: {...}, success, errors, messages }.
-  // Callers speak System One, so hand them the inner result like any other provider's.
-  if (responseBody?.result?.answers && !responseBody.answers) {
-    responseBody = responseBody.result;
-  }
-
-  if (onRequestSuccess) await onRequestSuccess();
-
-  const usage = responseBody?.usage;
-  const prompt_tokens = usage?.input_tokens ?? usage?.prompt_tokens ?? (body?.state ? Math.max(1, Math.ceil(body.state.length / 4)) : 1);
-  const completion_tokens = usage?.output_tokens ?? usage?.completion_tokens ?? 0;
-  return {
-    success: true,
-    responseBody,
-    usage: {
-      prompt_tokens,
-      completion_tokens,
-      total_tokens: prompt_tokens + completion_tokens,
-    },
-    servedBy: {
+  const attempts = [
+    {
       provider,
       model,
-      failover: Boolean(failoverFrom),
-      ...(failoverFrom ? { failoverFrom } : {}),
+      label: failoverCfg?.label || provider,
+      scope: "Local",
+      credentials,
+      requiresCredentials: false,
+      timeoutMs: failoverCfg?.timeoutMs ?? FETCH_CONNECT_TIMEOUT_MS,
+      statuses: failoverCfg?.statuses || null,
+      overflowStatuses: failoverCfg?.overflowStatuses || null,
     },
-    response: new Response(JSON.stringify(responseBody), {
-      headers: {
-        "Content-Type": "application/json",
-        "Access-Control-Allow-Origin": "*",
+    ...configuredHops.map((hop) => ({
+      provider: hop.provider,
+      model: hop.model,
+      label: hop.label || hop.provider,
+      scope: hop.scope || "Cloud",
+      credentials: hop.credentials || null,
+      requiresCredentials: Boolean(hop.requiresCredentials),
+      timeoutMs: hop.timeoutMs ?? FETCH_CONNECT_TIMEOUT_MS,
+      statuses: hop.statuses || null,
+      overflowStatuses: hop.overflowStatuses || null,
+    })),
+  ];
+
+  const failedAttempts = failoverFrom ? [failoverFrom] : [];
+
+  for (let i = 0; i < attempts.length; i += 1) {
+    const current = attempts[i];
+    const nextAttempt = attempts[i + 1] || null;
+    let attemptCredentials = current.credentials;
+    let attemptCfg = initialCfg;
+    let attemptUrl = initialTargetUrl;
+
+    if (i > 0) {
+      if (signal?.aborted) {
+        log?.debug?.("SYSTEMONE", "Request aborted by caller before failover hop");
+        return {
+          ...createErrorResult(HTTP_STATUS.REQUEST_TIMEOUT, "System One request aborted"),
+          aborted: true,
+        };
+      }
+
+      if (current.requiresCredentials) {
+        let resolved = null;
+        if (typeof resolveCredentials === "function") {
+          try {
+            resolved = await resolveCredentials(current.provider, current.model);
+          } catch {
+            resolved = null;
+          }
+        }
+        if (signal?.aborted) {
+          log?.debug?.("SYSTEMONE", "Request aborted by caller during credential resolution");
+          return {
+            ...createErrorResult(HTTP_STATUS.REQUEST_TIMEOUT, "System One request aborted"),
+            aborted: true,
+          };
+        }
+        const hasToken = Boolean(resolved && !resolved.allRateLimited && (resolved.apiKey || resolved.accessToken));
+        if (!hasToken) {
+          const reason = resolved?.allRateLimited ? "all credentials rate limited" : "no credentials available";
+          if (nextAttempt) {
+            failedAttempts.push({ provider: current.provider, model: current.model, reason });
+            log?.warn?.(
+              "SYSTEMONE",
+              `${current.scope} ${current.label} ${reason}. Failing over to ${nextAttempt.provider}/${nextAttempt.model}`
+            );
+            continue;
+          }
+          return createErrorResult(HTTP_STATUS.BAD_GATEWAY, `No credentials available for ${current.provider}`);
+        }
+        attemptCredentials = resolved;
+      }
+
+      attemptCfg = PROVIDER_MEDIA[current.provider]?.systemoneConfig;
+      attemptUrl = buildSystemoneUrl(attemptCredentials?.providerSpecificData?.baseUrl, attemptCfg);
+      if (!attemptUrl) {
+        if (nextAttempt) {
+          const reason = "missing System One endpoint configuration";
+          failedAttempts.push({ provider: current.provider, model: current.model, reason });
+          log?.warn?.(
+            "SYSTEMONE",
+            `${current.scope} ${current.label} ${reason}. Failing over to ${nextAttempt.provider}/${nextAttempt.model}`
+          );
+          continue;
+        }
+        return createErrorResult(
+          HTTP_STATUS.BAD_REQUEST,
+          `Provider '${current.provider}' does not support System One.`
+        );
+      }
+      if (attemptUrl.includes("{accountId}")) {
+        const accountId = attemptCredentials?.providerSpecificData?.accountId;
+        if (!accountId) {
+          if (nextAttempt) {
+            const reason = "missing accountId in providerSpecificData";
+            failedAttempts.push({ provider: current.provider, model: current.model, reason });
+            log?.warn?.(
+              "SYSTEMONE",
+              `${current.scope} ${current.label} ${reason}. Failing over to ${nextAttempt.provider}/${nextAttempt.model}`
+            );
+            continue;
+          }
+          return createErrorResult(
+            HTTP_STATUS.BAD_REQUEST,
+            `Provider '${current.provider}' requires accountId in providerSpecificData.`
+          );
+        }
+        attemptUrl = attemptUrl.replace("{accountId}", accountId);
+      }
+      if (attemptUrl.includes("{model}")) {
+        attemptUrl = attemptUrl.replace(/\{model\}/g, current.model);
+      }
+    }
+
+    // noAuth free lanes carry accessToken from the credential stub.
+    const token = attemptCredentials?.apiKey || attemptCredentials?.accessToken;
+    const headers = {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(attemptCfg?.headers || {}),
+      // Zen lanes expect the official client session header; other providers don't need it.
+      ...(SYSTEMONE_OPENCODE_PROVIDERS.has(current.provider) ? { "x-opencode-session": generateSessionId() } : {}),
+    };
+    // Apply customUpstreamModelId strictly on primary attempt (i === 0) so overrides never leak onto failover hops.
+    const upstreamModel = i === 0 && customSelector
+      ? customSelector
+      : getModelUpstreamId(current.provider, current.model) || current.model;
+    const requestBody = { ...body, model: upstreamModel };
+
+    log?.debug?.("SYSTEMONE", `${current.provider.toUpperCase()} | ${current.model}`);
+
+    const attempt = createAttemptSignal(signal, current.timeoutMs);
+    let providerResponse;
+    try {
+      providerResponse = await fetch(attemptUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(requestBody),
+        signal: attempt.signal,
+      });
+    } catch (error) {
+      if (signal?.aborted) {
+        log?.debug?.("SYSTEMONE", "Request aborted by caller");
+        return {
+          ...createErrorResult(
+            HTTP_STATUS.REQUEST_TIMEOUT,
+            error?.message || "System One request aborted"
+          ),
+          aborted: true,
+        };
+      }
+      if (nextAttempt) {
+        const isTimeout = attempt.didTimeout() || error?.name === "TimeoutError";
+        const reason = isTimeout
+          ? `timed out after ${current.timeoutMs}ms at ${attemptUrl}`
+          : `unreachable at ${attemptUrl} (${error.message})`;
+        failedAttempts.push({ provider: current.provider, model: current.model, reason });
+        log?.warn?.(
+          "SYSTEMONE",
+          `${current.scope} ${current.label} ${reason}. Failing over to ${nextAttempt.provider}/${nextAttempt.model}`
+        );
+        continue;
+      }
+      const errMsg = formatProviderError(error, current.provider, current.model, HTTP_STATUS.BAD_GATEWAY);
+      log?.debug?.("SYSTEMONE", `Fetch error: ${errMsg}`);
+      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg);
+    } finally {
+      attempt.cleanup();
+    }
+
+    if (!providerResponse.ok) {
+      if (signal?.aborted) {
+        return {
+          ...createErrorResult(HTTP_STATUS.REQUEST_TIMEOUT, "System One request aborted"),
+          aborted: true,
+        };
+      }
+      if (nextAttempt && Array.isArray(current.statuses) && current.statuses.includes(providerResponse.status)) {
+        const reason = `returned status ${providerResponse.status}`;
+        failedAttempts.push({ provider: current.provider, model: current.model, reason });
+        log?.warn?.(
+          "SYSTEMONE",
+          `${current.scope} ${current.label} ${reason}. Failing over to ${nextAttempt.provider}/${nextAttempt.model}`
+        );
+        continue;
+      }
+      const { statusCode, message } = await parseUpstreamError(providerResponse);
+      if (signal?.aborted) {
+        return {
+          ...createErrorResult(HTTP_STATUS.REQUEST_TIMEOUT, "System One request aborted"),
+          aborted: true,
+        };
+      }
+      if (
+        nextAttempt &&
+        Array.isArray(current.overflowStatuses) &&
+        current.overflowStatuses.includes(statusCode) &&
+        isSystemoneContextOverflowError(statusCode, message)
+      ) {
+        const reason = `returned status ${statusCode} (context overflow: ${message})`;
+        failedAttempts.push({ provider: current.provider, model: current.model, reason });
+        log?.warn?.(
+          "SYSTEMONE",
+          `${current.scope} ${current.label} ${reason}. Failing over to ${nextAttempt.provider}/${nextAttempt.model}`
+        );
+        continue;
+      }
+      const errMsg = formatProviderError(new Error(message), current.provider, current.model, statusCode);
+      log?.debug?.("SYSTEMONE", `Provider error: ${errMsg}`);
+      return createErrorResult(statusCode, errMsg);
+    }
+
+    let responseBody;
+    try {
+      responseBody = await providerResponse.json();
+    } catch {
+      if (signal?.aborted) {
+        return {
+          ...createErrorResult(HTTP_STATUS.REQUEST_TIMEOUT, "System One request aborted"),
+          aborted: true,
+        };
+      }
+      if (nextAttempt) {
+        const reason = "returned invalid JSON";
+        failedAttempts.push({ provider: current.provider, model: current.model, reason });
+        log?.warn?.(
+          "SYSTEMONE",
+          `${current.scope} ${current.label} ${reason}. Failing over to ${nextAttempt.provider}/${nextAttempt.model}`
+        );
+        continue;
+      }
+      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, `Invalid JSON response from ${current.provider}`);
+    }
+
+    // Cloudflare's REST API wraps the answer as { result: {...}, success, errors, messages }.
+    // Callers speak System One, so hand them the inner result like any other provider's.
+    if (responseBody?.result?.answers && !responseBody.answers) {
+      responseBody = responseBody.result;
+    }
+
+    if (i === 0 && onRequestSuccess) await onRequestSuccess();
+
+    const usage = responseBody?.usage;
+    const prompt_tokens =
+      usage?.input_tokens ?? usage?.prompt_tokens ?? (body?.state ? Math.max(1, Math.ceil(body.state.length / 4)) : 1);
+    const completion_tokens = usage?.output_tokens ?? usage?.completion_tokens ?? 0;
+    const didFailover = failedAttempts.length > 0;
+    const servedConnectionId = i > 0 ? attemptCredentials?.connectionId : undefined;
+
+    return {
+      success: true,
+      responseBody,
+      usage: {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens: prompt_tokens + completion_tokens,
       },
-    }),
-  };
+      servedBy: {
+        provider: current.provider,
+        model: current.model,
+        failover: didFailover,
+        ...(didFailover ? { failoverFrom: failedAttempts[0] } : {}),
+        ...(failedAttempts.length > 1 ? { failoverChain: failedAttempts } : {}),
+      },
+      ...(servedConnectionId ? { servedConnectionId } : {}),
+      response: new Response(JSON.stringify(responseBody), {
+        headers: {
+          "Content-Type": "application/json",
+          "Access-Control-Allow-Origin": "*",
+        },
+      }),
+    };
+  }
+
+  return createErrorResult(HTTP_STATUS.BAD_GATEWAY, "System One dispatch exhausted all attempts");
 }

@@ -1,6 +1,7 @@
 import { getModelInfo } from "../services/model.js";
 import { getProviderCredentials } from "../services/auth.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
+import { resolveSystemoneHopCredentials } from "./systemoneCredentials.js";
 import { handleSystemoneCore } from "open-sse/handlers/systemoneCore.js";
 import { saveRequestUsage, saveRequestDetail } from "@/lib/usageDb.js";
 import { AI_PROVIDERS } from "@/shared/constants/providers.js";
@@ -131,6 +132,7 @@ export async function resolveSmartChoice({
       body: systemoneBody,
       modelInfo: { provider, model },
       credentials: refreshedCredentials,
+      resolveCredentials: resolveSystemoneHopCredentials,
       log,
       onRequestSuccess: () => {},
       signal: controller.signal,
@@ -173,7 +175,7 @@ export async function resolveSmartChoice({
     const servedProvider = result.servedBy?.provider || provider;
     const servedModel = result.servedBy?.model || model;
     const didFailover = Boolean(result.servedBy?.failover);
-    const effectiveConnectionId = didFailover ? undefined : refreshedCredentials?.connectionId;
+    const effectiveConnectionId = didFailover ? result.servedConnectionId : refreshedCredentials?.connectionId;
     const meta = didFailover
       ? {
           servedBy: `${servedProvider}/${servedModel}`,
@@ -181,6 +183,9 @@ export async function resolveSmartChoice({
           requestedProvider: result.servedBy?.failoverFrom?.provider || provider,
           requestedModel: result.servedBy?.failoverFrom?.model || model,
           failoverReason: result.servedBy?.failoverFrom?.reason || null,
+          ...(Array.isArray(result.servedBy?.failoverChain) && result.servedBy.failoverChain.length > 0
+            ? { failoverChain: result.servedBy.failoverChain }
+            : {}),
         }
       : {
           servedBy: `${servedProvider}/${servedModel}`,
