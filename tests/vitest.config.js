@@ -15,6 +15,9 @@ export default defineConfig({
     exclude: ["**/node_modules/**", "**/.claude/**", "**/dist/**"],
     // Allow many it.concurrent cases (real provider smoke runs ~50 providers in parallel)
     maxConcurrency: 60,
+    // Prevent cold dynamic import & beforeAll SQLite setup flakes under cron/CPU load
+    testTimeout: 30000,
+    hookTimeout: 30000,
     // Suppress noisy console output from handlers under test
     silent: false,
   },
