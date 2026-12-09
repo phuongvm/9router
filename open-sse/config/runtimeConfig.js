@@ -126,6 +126,10 @@ export const GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS = envMs("GEMINI_NATIVE_TTS_FETCH
 export const DEFAULT_MAX_TOKENS = 64000;
 export const DEFAULT_MIN_TOKENS = 32000;
 
+// Gemini corrupted thought block ("\uC810thinking\n...\uC810reply"): max chars buffered while a
+// suspected block waits for its closing marker; past this the text is emitted as content.
+export const CORRUPTED_THOUGHT_MAX_BUFFER = 32768;
+
 export const TOKEN_SAVER_HEADER = "x-9router-token-saver";
 
 // Retry config for 429 responses (legacy - kept for backward compatibility)
