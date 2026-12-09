@@ -1,25 +1,70 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import assert from "node:assert/strict";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
+import { fileURLToPath } from "url";
+import nextConfig from "../../next.config.mjs";
 import {
   PROFILE_NAME_RE,
+  getHermesRoot,
   isValidProfileName,
   resolveHermesHome,
   isProfileHome,
   listProfiles,
 } from "../../src/app/api/cli-tools/hermes-settings/hermesProfiles.js";
 
+const testApi = process.env.VITEST
+  ? await import("vitest")
+  : await import("node:test");
+const { afterEach, beforeEach, describe, it } = testApi;
+const expect = testApi.expect ?? ((actual) => ({
+  toBe(expected) {
+    assert.equal(actual, expected);
+  },
+  toEqual(expected) {
+    assert.deepEqual(actual, expected);
+  },
+  toContain(item) {
+    assert.ok(
+      Array.isArray(actual) ? actual.includes(item) : String(actual).includes(item),
+      `Expected ${JSON.stringify(actual)} to contain ${JSON.stringify(item)}`,
+    );
+  },
+  toHaveLength(len) {
+    assert.equal(actual.length, len);
+  },
+  toMatchObject(subset) {
+    for (const [key, val] of Object.entries(subset)) {
+      if (val && typeof val === "object" && !Array.isArray(val)) {
+        assert.ok(actual && typeof actual === "object", `Expected object, got ${actual}`);
+        expect(actual[key]).toMatchObject(val);
+      } else {
+        assert.deepEqual(actual?.[key], val);
+      }
+    }
+  },
+  toThrow(pattern) {
+    assert.throws(actual, pattern);
+  },
+}));
+
 const BASE = "http://127.0.0.1:20128/v1";
 const NINE_ROUTER_MODEL = `model:\n  default: "anthropic/claude-sonnet-4-6"\n  provider: "custom"\n  base_url: "${BASE}"\n  api_key: \${OPENAI_API_KEY}\n`;
 
 let tmpRoot;
+let savedHermesHome;
 
 beforeEach(async () => {
+  savedHermesHome = process.env.HERMES_HOME;
   tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "hermes-profiles-test-"));
 });
 
 afterEach(async () => {
+  if (savedHermesHome === undefined) {
+    delete process.env.HERMES_HOME;
+  } else {
+    process.env.HERMES_HOME = savedHermesHome;
+  }
   if (tmpRoot) await fs.rm(tmpRoot, { recursive: true, force: true });
 });
 
@@ -155,6 +200,62 @@ describe("hermes profile resolution", () => {
       const coderEntry = profiles.find((p) => p.name === "coder");
       expect(coderEntry.has9Router).toBe(true);
       expect(coderEntry.baseUrl).toBe(BASE);
+    });
+  });
+
+  describe("getHermesRoot and HERMES_HOME precedence", () => {
+    it("prefers explicit root argument over HERMES_HOME and ~/.hermes", () => {
+      process.env.HERMES_HOME = path.join(tmpRoot, "env-home");
+      expect(getHermesRoot(tmpRoot)).toBe(tmpRoot);
+    });
+
+    it("uses HERMES_HOME when root is omitted or empty, trimming surrounding whitespace", async () => {
+      const envHome = path.join(tmpRoot, "custom-hermes-home");
+      await fs.mkdir(path.join(envHome, "profiles", "coder"), { recursive: true });
+      await write(path.join(envHome, "profiles", "coder"), "SOUL.md", "Coder SOUL");
+      process.env.HERMES_HOME = `  ${envHome}  `;
+
+      expect(getHermesRoot()).toBe(envHome);
+      expect(getHermesRoot("")).toBe(envHome);
+      expect(resolveHermesHome("coder").dir).toBe(path.join(envHome, "profiles", "coder"));
+
+      const profiles = await listProfiles();
+      expect(profiles.map((p) => p.name)).toEqual(["default", "coder"]);
+      expect(profiles[0].dir).toBe(envHome);
+    });
+
+    it("falls back to <homedir>/.hermes when HERMES_HOME is unset, empty, or whitespace", () => {
+      const expectedDefault = path.join(os.homedir(), ".hermes");
+
+      delete process.env.HERMES_HOME;
+      expect(getHermesRoot()).toBe(expectedDefault);
+
+      process.env.HERMES_HOME = "";
+      expect(getHermesRoot()).toBe(expectedDefault);
+
+      process.env.HERMES_HOME = "   ";
+      expect(getHermesRoot()).toBe(expectedDefault);
+    });
+
+    it("avoids a static '.hermes' string literal in executable code so Next.js file tracing skips ~/.hermes", async () => {
+      const profilesModulePath = fileURLToPath(
+        new URL("../../src/app/api/cli-tools/hermes-settings/hermesProfiles.js", import.meta.url),
+      );
+      const rawSource = await fs.readFile(profilesModulePath, "utf-8");
+      const executableSource = rawSource
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/^\s*\/\/.*$/gm, "");
+      expect(/["'`]\.hermes["'`]/.test(executableSource)).toBe(false);
+    });
+  });
+
+  describe("next.config.mjs standalone output tracing", () => {
+    it("excludes **/.hermes/**/* alongside ./gitbook/**/* while preserving undici tracing", () => {
+      const excludes = nextConfig.outputFileTracingExcludes?.["*"] ?? [];
+      expect(excludes).toContain("./gitbook/**/*");
+      expect(excludes).toContain("**/.hermes/**/*");
+      expect(nextConfig.serverExternalPackages).toContain("undici");
+      expect(nextConfig.outputFileTracingIncludes?.["*"] ?? []).toContain("./node_modules/undici/**/*");
     });
   });
 });
