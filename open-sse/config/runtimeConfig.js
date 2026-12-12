@@ -55,6 +55,9 @@ export const SEARXNG_URL = envUrl("SEARXNG_URL", "http://localhost:8888/search")
 // Env: STREAM_STALL_TIMEOUT_MS.
 export const STREAM_STALL_TIMEOUT_MS = envMs("STREAM_STALL_TIMEOUT_MS", 360 * 1000);
 
+// Idle deadline for Responses SSE buffered into a non-streaming reply.
+export const RESPONSES_JSON_IDLE_TIMEOUT_MS = envMs("RESPONSES_JSON_IDLE_TIMEOUT_MS", 120 * 1000);
+
 // Kiro tool-call-repair first-chunk timeout ONLY (consumed by executors/kiro.js). Chat
 // streaming does NOT use this: its first-chunk phase is covered by the provider stall budget
 // above. Env: STREAM_FIRST_CHUNK_TIMEOUT_MS.
