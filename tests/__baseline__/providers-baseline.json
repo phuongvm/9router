@@ -16,6 +16,9 @@
     "format": "openai"
   },
   "anthropic": {
+    "thinkingReplay": {
+      "protocol": "anthropic"
+    },
     "baseUrl": "https://api.anthropic.com/v1/messages",
     "format": "claude",
     "headers": {
@@ -29,6 +32,7 @@
     ],
     "format": "antigravity",
     "stallTimeoutMs": 600000,
+    "thinkingReplay": {},
     "headers": {
       "User-Agent": "antigravity/hub/2.33.0 darwin/arm64"
     },
@@ -41,6 +45,9 @@
       },
       "503": {
         "attempts": 3
+      },
+      "504": {
+        "attempts": 0
       }
     },
     "usage": {
@@ -87,6 +94,11 @@
     "format": "openai"
   },
   "claude": {
+    "thinkingReplay": {
+      "protocol": "anthropic",
+      "recovery": "retry",
+      "captureInExecutor": true
+    },
     "baseUrl": "https://api.anthropic.com/v1/messages",
     "format": "claude",
     "urlSuffix": "?beta=true",
@@ -107,6 +119,12 @@
     },
     "quirks": {
       "cloakToolsOnOAuth": true
+    },
+    "retry": {
+      "502": {
+        "attempts": 1,
+        "delayMs": 0
+      }
     },
     "auth": {
       "apiKey": {
@@ -204,6 +222,12 @@
     "tokenUrl": "https://copilot.tencent.com/v2/plugin/auth/token"
   },
   "codex": {
+    "thinkingReplay": {
+      "scope": "session",
+      "recovery": "retry",
+      "protocol": "codex",
+      "captureInExecutor": true
+    },
     "baseUrl": "https://chatgpt.com/backend-api/codex/responses",
     "format": "openai-responses",
     "forceStream": true,
@@ -260,6 +284,10 @@
     "format": "openai"
   },
   "deepseek": {
+    "thinkingReplay": {
+      "scope": "session",
+      "textOnly": true
+    },
     "baseUrl": "https://api.deepseek.com/chat/completions",
     "validateUrl": "https://api.deepseek.com/models",
     "reasoningInject": {
@@ -310,6 +338,7 @@
   "gemini-cli": {
     "baseUrl": "https://cloudcode-pa.googleapis.com/v1internal",
     "format": "gemini-cli",
+    "thinkingReplay": {},
     "cliVersion": "0.34.0",
     "apiClient": "google-genai-sdk/1.41.0 gl-node/v22.19.0",
     "usage": {
@@ -323,6 +352,7 @@
   "gemini": {
     "baseUrl": "https://generativelanguage.googleapis.com/v1beta/models",
     "format": "gemini",
+    "thinkingReplay": {},
     "clientId": "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com",
     "clientSecret": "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",
     "auth": {
@@ -425,6 +455,9 @@
     ]
   },
   "grok-cli": {
+    "thinkingReplay": {
+      "protocol": "grok"
+    },
     "baseUrl": "https://cli-chat-proxy.grok.com/v1/responses",
     "format": "openai-responses",
     "forceStream": true,
@@ -737,7 +770,10 @@
     "validateUrl": "https://integrate.api.nvidia.com/v1/models",
     "timeoutMs": 90000,
     "quirks": {
-      "dropClientMetadata": true
+      "dropClientMetadata": true,
+      "forceNonEmptyContentModels": [
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+      ]
     },
     "format": "openai"
   },
@@ -772,6 +808,8 @@
       "url": "https://opencode.ai/inference/go/v1/usage"
     },
     "format": "openai",
+    "clientId": "opencode-cli",
+    "tokenUrl": "https://opencode.ai/console/auth/device/token",
     "transports": [
       {
         "format": "openai",
@@ -791,7 +829,8 @@
           "scheme": "raw",
           "anthropicVersion": true
         },
-        "thinkingFormat": "claude-adaptive"
+        "thinkingFormat": "claude-adaptive",
+        "thinkingReplay": {}
       },
       {
         "format": "openai-responses",
@@ -812,6 +851,8 @@
       "url": "https://opencode.ai/zen/v1/usage"
     },
     "format": "openai",
+    "clientId": "opencode-cli",
+    "tokenUrl": "https://opencode.ai/console/auth/device/token",
     "transports": [
       {
         "format": "openai",
@@ -862,6 +903,9 @@
     "format": "openai"
   },
   "openrouter": {
+    "thinkingReplay": {
+      "preserveDetails": true
+    },
     "baseUrl": "https://openrouter.ai/api/v1/chat/completions",
     "thinkingFormat": "openai",
     "headers": {
@@ -937,7 +981,8 @@
   },
   "vertex": {
     "baseUrl": "https://aiplatform.googleapis.com",
-    "format": "vertex"
+    "format": "vertex",
+    "thinkingReplay": {}
   },
   "volcengine-ark": {
     "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions",
@@ -945,6 +990,9 @@
     "format": "openai"
   },
   "xai": {
+    "thinkingReplay": {
+      "protocol": "grok"
+    },
     "baseUrl": "https://api.x.ai/v1/chat/completions",
     "validateUrl": "https://api.x.ai/v1/models",
     "responsesUrl": "https://api.x.ai/v1/responses",
@@ -1323,17 +1371,17 @@
     "format": "openai",
     "authType": "cookie"
   },
+  "runcrate": {
+    "baseUrl": "https://api.runcrate.ai/v1/chat/completions",
+    "validateUrl": "https://www.runcrate.ai/api/v1/billing/balance",
+    "format": "openai"
+  },
   "sensenova-intl": {
     "baseUrl": "https://token.sensenova.ai/v1/chat/completions",
     "validateUrl": "https://token.sensenova.ai/v1/models",
     "quirks": {
       "reasoningAliasFields": true
     },
-    "format": "openai"
-  },
-  "runcrate": {
-    "baseUrl": "https://api.runcrate.ai/v1/chat/completions",
-    "validateUrl": "https://www.runcrate.ai/api/v1/billing/balance",
     "format": "openai"
   },
   "synthetic": {
@@ -1351,6 +1399,9 @@
       "combined": true,
       "header": "Authorization",
       "scheme": "bearer"
+    },
+    "quirks": {
+      "reasoningAliasFields": true
     },
     "timeoutMs": 180000,
     "retry": {
@@ -1487,6 +1538,9 @@
     "headers": {
       "User-Agent": "opencode/2.5.1"
     },
+    "usage": {
+      "quotaBaseUrl": "https://generativelanguage.googleapis.com/v1alpha/models"
+    },
     "retry": {
       "403": {
         "attempts": 4
@@ -1514,6 +1568,8 @@
     "forceStream": true,
     "headers": {
       "User-Agent": "9Router"
-    }
+    },
+    "clientId": "dynamic_agent_client",
+    "tokenUrl": "https://auth.openai.com/api/accounts/oauth/token"
   }
 }
