@@ -48,14 +48,12 @@ describe("Smart Router NoAuth & Ollaya Dispatch (Ticket 01)", () => {
     vi.restoreAllMocks();
   });
 
-  it("verifies ollaya and laya have noAuth enabled in AI_PROVIDERS", () => {
+  it("verifies ollaya has noAuth enabled in AI_PROVIDERS and retired laya is absent", () => {
     expect(AI_PROVIDERS.ollaya).toBeDefined();
     expect(AI_PROVIDERS.ollaya.noAuth).toBe(true);
     expect(AI_PROVIDERS.ollaya.authType).toBe("none");
 
-    expect(AI_PROVIDERS.laya).toBeDefined();
-    expect(AI_PROVIDERS.laya.noAuth).toBe(true);
-    expect(AI_PROVIDERS.laya.authType).toBe("none");
+    expect(AI_PROVIDERS.laya).toBeUndefined();
   });
 
   it("resolveSystemoneHopCredentials resolves/refreshes keys read-only and fails open to null on errors", async () => {
@@ -688,6 +686,113 @@ describe("Smart Router NoAuth & Ollaya Dispatch (Ticket 01)", () => {
         meta: expectedMeta,
       })
     );
+  });
+
+  it("tracks real-time per-hop pending activity in handleSystemone and resolveSmartChoice", async () => {
+    vi.spyOn(localDb, "getSettings").mockResolvedValue({ requireApiKey: false, disabledProviders: [] });
+    vi.spyOn(modelService, "getModelInfo").mockResolvedValue({
+      provider: "ollaya",
+      model: "pplx-decider:flash-fp16",
+    });
+    vi.spyOn(authService, "getProviderCredentials").mockResolvedValue({
+      connectionId: "conn-or-act",
+      connectionName: "openrouter-main",
+      apiKey: "sk-or-act-redacted",
+    });
+    vi.spyOn(tokenRefreshService, "checkAndRefreshToken").mockImplementation(async (_p, c) => c);
+    vi.spyOn(usageDb, "saveRequestUsage").mockResolvedValue({});
+    vi.spyOn(usageDb, "saveRequestDetail").mockResolvedValue({});
+
+    const activityTrace = [];
+    vi.spyOn(usageDb, "trackPendingRequest").mockImplementation((model, provider, connectionId, started) => {
+      activityTrace.push({ phase: "start", model, provider, connectionId, started });
+      return {
+        finish: (failed = false) => {
+          activityTrace.push({ phase: "finish", model, provider, connectionId, failed });
+        },
+      };
+    });
+
+    const fetchMock = vi.fn(async (url) => {
+      if (url.includes(OLLAYA_HOST)) throw new Error(`connect ECONNREFUSED ${OLLAYA_HOST}`);
+      if (url.includes(OPENROUTER_URL)) {
+        return new Response(
+          JSON.stringify({
+            model: "perplexity/pplx-decider-v1.3:free",
+            answers: {
+              q: { type: "noul", noul: 0.9 },
+              route: {
+                type: "choice",
+                choice: "ds/deepseek-v4",
+                confidence: 0.95,
+                probabilities: { "ds/deepseek-v4": 0.95, "cx/gpt-5-mini": 0.05 },
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const sysRes = await handleSystemone(
+      new Request("http://localhost:20128/v1/systemone", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "ollaya/pplx-decider:flash-fp16",
+          state: "activity test",
+          questions: { q: { type: "noul", instructions: "Assess" } },
+        }),
+      })
+    );
+    expect(sysRes.status).toBe(200);
+    expect(activityTrace).toEqual([
+      { phase: "start", model: "pplx-decider:flash-fp16", provider: "ollaya", connectionId: null, started: true },
+      { phase: "finish", model: "pplx-decider:flash-fp16", provider: "ollaya", connectionId: null, failed: true },
+      {
+        phase: "start",
+        model: "perplexity/pplx-decider-v1.3:free",
+        provider: "openrouter",
+        connectionId: "conn-or-act",
+        started: true,
+      },
+      {
+        phase: "finish",
+        model: "perplexity/pplx-decider-v1.3:free",
+        provider: "openrouter",
+        connectionId: "conn-or-act",
+        failed: false,
+      },
+    ]);
+
+    activityTrace.length = 0;
+    const choice = await resolveSmartChoice({
+      body: { messages: [{ role: "user", content: "Smart Router activity test" }] },
+      models: ["cx/gpt-5-mini", "ds/deepseek-v4"],
+      routerModel: "ollaya/pplx-decider:flash-fp16",
+      log: { debug: vi.fn(), warn: vi.fn(), info: vi.fn() },
+    });
+    expect(choice?.choice).toBe("ds/deepseek-v4");
+    expect(activityTrace).toEqual([
+      { phase: "start", model: "pplx-decider:flash-fp16", provider: "ollaya", connectionId: null, started: true },
+      { phase: "finish", model: "pplx-decider:flash-fp16", provider: "ollaya", connectionId: null, failed: true },
+      {
+        phase: "start",
+        model: "perplexity/pplx-decider-v1.3:free",
+        provider: "openrouter",
+        connectionId: "conn-or-act",
+        started: true,
+      },
+      {
+        phase: "finish",
+        model: "perplexity/pplx-decider-v1.3:free",
+        provider: "openrouter",
+        connectionId: "conn-or-act",
+        failed: false,
+      },
+    ]);
   });
 });
 

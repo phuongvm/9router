@@ -31,13 +31,13 @@ function normalizeSystemOneTokens(usage, state) {
   };
 }
 
-// Laya format (input_tokens / output_tokens)
-const layaUsage = { input_tokens: 49, output_tokens: 0 };
-const norm1 = normalizeSystemOneTokens(layaUsage, "Hello world");
+// Ollaya format (input_tokens / output_tokens)
+const ollayaUsage = { input_tokens: 49, output_tokens: 0 };
+const norm1 = normalizeSystemOneTokens(ollayaUsage, "Hello world");
 assert.strictEqual(norm1.prompt_tokens, 49);
 assert.strictEqual(norm1.completion_tokens, 0);
 assert.strictEqual(norm1.total_tokens, 49);
-console.log("✓ Correctly normalized Laya usage format");
+console.log("✓ Correctly normalized Ollaya usage format");
 
 // OpenRouter/Jev format (prompt_tokens / completion_tokens)
 const jevUsage = { prompt_tokens: 573, completion_tokens: 40 };
@@ -55,8 +55,8 @@ console.log("✓ Correctly estimated tokens when usage is missing");
 
 // 2. Test recentRequests filtering logic from usageRepo.js
 const mockRecentRows = [
-  { timestamp: "2026-10-16T08:35:30.045Z", provider: "laya", model: "laya-auto", promptTokens: 49, completionTokens: 0, tokens: JSON.stringify({ prompt_tokens: 49, completion_tokens: 0 }), status: "ok" },
-  { timestamp: "2026-10-16T08:35:28.195Z", provider: "laya", model: "laya-auto", promptTokens: 0, completionTokens: 0, tokens: "{}", status: "ok" },
+  { timestamp: "2026-10-16T08:35:30.045Z", provider: "ollaya", model: "pplx-decider:flash-fp16", promptTokens: 49, completionTokens: 0, tokens: JSON.stringify({ prompt_tokens: 49, completion_tokens: 0 }), status: "ok" },
+  { timestamp: "2026-10-16T08:35:28.195Z", provider: "ollaya", model: "pplx-decider:flash-fp16", promptTokens: 0, completionTokens: 0, tokens: "{}", status: "ok" },
   { timestamp: "2026-10-16T08:35:20.000Z", provider: "antigravity", model: "gemini-4-argon-high", promptTokens: 1000, completionTokens: 50, tokens: JSON.stringify({ prompt_tokens: 1000, completion_tokens: 50 }), status: "ok" },
   { timestamp: "2026-10-16T08:35:10.000Z", provider: "", model: "", promptTokens: 0, completionTokens: 0, tokens: "{}", status: "ok" },
 ];
@@ -87,9 +87,9 @@ const recentRequests = mockRecentRows
   });
 
 assert.strictEqual(recentRequests.length, 3, "Must keep the 3 valid model requests and drop the empty ping");
-assert.ok(recentRequests.some((r) => r.provider === "laya" && r.promptTokens === 49), "Laya request with 49 tokens must be included");
-assert.ok(recentRequests.some((r) => r.provider === "laya" && r.promptTokens === 0), "Laya request with 0 tokens must still be included if model exists");
-console.log("✓ Verified recentRequests filtering logic keeps Laya System One requests");
+assert.ok(recentRequests.some((r) => r.provider === "ollaya" && r.promptTokens === 49), "Ollaya request with 49 tokens must be included");
+assert.ok(recentRequests.some((r) => r.provider === "ollaya" && r.promptTokens === 0), "Ollaya request with 0 tokens must still be included if model exists");
+console.log("✓ Verified recentRequests filtering logic keeps Ollaya System One requests");
 
 // 3. Real SQLite round-trip for usageHistory.meta and requestDetails.meta
 const originalDataDir = process.env.DATA_DIR;

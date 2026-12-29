@@ -27,7 +27,7 @@ The System One core dispatcher SHALL enforce a dedicated local upstream timeout 
 The System One core dispatcher and HTTP endpoint handler SHALL propagate caller `AbortSignal` cancellation to in-flight primary and all failover upstream requests, SHALL suppress automatic failover and failover warnings whenever the caller has already aborted, and SHALL NOT penalize provider account health on client disconnects.
 
 #### Scenario: Caller aborts while local System One request is in flight
-- **WHEN** a caller supplies an `AbortSignal` that aborts before the local `ollaya` or `laya` upstream fetch settles
+- **WHEN** a caller supplies an `AbortSignal` that aborts before the local `ollaya` upstream fetch settles
 - **THEN** 9Router immediately aborts the in-flight local upstream `fetch`
 - **AND** does NOT invoke failover to `openrouter/perplexity/pplx-decider-v1.3:free` or `opencode-zen/jev-1.13-free`
 - **AND** does NOT emit a `"Failing over to"` warning log.
@@ -52,9 +52,8 @@ When a primary or intermediate System One hop fails while the caller is still wa
 - **THEN** 9Router logs a `SYSTEMONE` warning stating `Local Ollaya timed out after 5000ms at <url>. Failing over to openrouter/perplexity/pplx-decider-v1.3:free`.
 
 #### Scenario: Logging local connection refusal accurately
-- **WHEN** a local `ollaya` or `laya` request fails with `ECONNREFUSED` while the caller has not aborted
-- **THEN** 9Router logs a `SYSTEMONE` warning stating `Local Laya unreachable at <url> (<error>). Failing over to opencode-zen/jev-1.13-free` for `laya`
-- **AND** logs `Local Ollaya unreachable at <url> (<error>). Failing over to openrouter/perplexity/pplx-decider-v1.3:free` for `ollaya`.
+- **WHEN** a local `ollaya` request fails with `ECONNREFUSED` while the caller has not aborted
+- **THEN** 9Router logs a `SYSTEMONE` warning stating `Local Ollaya unreachable at <url> (<error>). Failing over to openrouter/perplexity/pplx-decider-v1.3:free`.
 
 #### Scenario: Logging intermediate cloud hop failure accurately
 - **WHEN** Hop 1 `openrouter/perplexity/pplx-decider-v1.3:free` times out at 2,000ms, returns HTTP `429`, or lacks available credentials while the caller has not aborted
@@ -68,7 +67,7 @@ Every successful System One dispatch result SHALL include structured `servedBy` 
 - **THEN** the core result contains `servedBy: { provider: "ollaya", model: "pplx-decider:flash-fp16", failover: false }`.
 
 #### Scenario: Cloud failover System One success provenance
-- **WHEN** a local System One request (`laya/laya-auto` failing over 1 hop to `opencode-zen/jev-1.13-free`, or `ollaya/pplx-decider:flash-fp16` failing over 1 hop to `openrouter/perplexity/pplx-decider-v1.3:free`) succeeds on its first failover hop
+- **WHEN** a local System One request (`ollaya/pplx-decider:flash-fp16` failing over 1 hop to `openrouter/perplexity/pplx-decider-v1.3:free`) succeeds on its first failover hop
 - **THEN** the core result contains `servedBy` with `provider`, `model`, `failover: true`, and `failoverFrom: { provider, model, reason }` with no extra `failoverChain` key.
 
 #### Scenario: Multi-hop cloud failover System One success provenance
@@ -101,8 +100,9 @@ For local `ollaya` requests, the System One dispatcher SHALL execute an ordered 
 - **AND** when it evaluates `""`, `"0"`, `"-250"`, `"abc"`, or `undefined`, it falls back to `2000`.
 
 #### Scenario: Direct OpenRouter and Laya requests retain independent behavior
-- **WHEN** a request targets `laya/*` directly, 9Router fails over in 1 hop directly to `opencode-zen/jev-1.13-free` on connection error, 5,000ms timeout, or HTTP `502/503/504` (`9ROUTER-INV-7`)
-- **AND** when a request targets `openrouter/*` directly, 9Router applies `FETCH_CONNECT_TIMEOUT_MS` and does NOT invoke the Ollaya failover ladder.
+- **WHEN** a request targets `openrouter/*` directly
+- **THEN** 9Router applies `FETCH_CONNECT_TIMEOUT_MS` and does NOT invoke the Ollaya failover ladder
+- **AND** `SYSTEMONE_FAILOVER` contains no retired `laya` entry.
 
 ### Requirement: Selective Context-Overflow HTTP 422 Failover for Local Ollaya
 When local `ollaya` returns HTTP `422`, the dispatcher SHALL trigger the hybrid failover ladder if and only if the upstream error message matches a token or context-limit overflow pattern, and SHALL return non-overflow HTTP `422` client errors directly without failing over.
@@ -136,3 +136,15 @@ The core System One dispatcher in `open-sse/handlers/systemoneCore.js` SHALL rem
 - **WHEN** static inspection scans `open-sse/handlers/systemoneCore.js` with comments stripped
 - **THEN** the file contains none of `"ollaya"`, `"laya"`, `"openrouter"`, `"opencode"`, `"opencode-zen"`, `"typed-decisions"`, `"jev-1.13-free"`, `"perplexity/pplx-decider-v1.3:free"`, `"perplexity/pplx-decider-flash-v1.3:free"`, or `"public"`
 - **AND** imports zero modules from `src/`.
+
+### Requirement: Attempt Lifecycle Activity Callback Hook
+`handleSystemoneCore` SHALL accept an optional `onAttemptStart` callback injected by callers and invoke it before each upstream `fetch` attempt with `{ provider, model, connectionId, attemptIndex }`, invoking its returned finish function in a `finally` block with `failed = false` on success or caller abort and `failed = true` on upstream failure, while preserving zero `src/` imports inside `open-sse/handlers/systemoneCore.js`.
+
+#### Scenario: Primary and failover attempts invoke onAttemptStart in order
+- **WHEN** `handleSystemoneCore` executes `ollaya/pplx-decider:flash-fp16`, local Ollaya fails with a network error, and Hop 1 `openrouter/perplexity/pplx-decider-v1.3:free` succeeds
+- **THEN** `onAttemptStart` is called first for `"ollaya"` (finished with `failed = true`) and second for `"openrouter"` (finished with `failed = false`)
+- **AND** omitting `onAttemptStart` remains a safe no-op.
+
+#### Scenario: Caller abort finishes active attempt without error flag
+- **WHEN** the caller `AbortSignal` aborts while an upstream System One attempt is in flight
+- **THEN** the finish callback returned by `onAttemptStart` is invoked with `failed = false`.

@@ -15,8 +15,10 @@ import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { resolveSystemoneHopCredentials } from "../services/systemoneCredentials.js";
+import { createSystemoneAttemptTracker } from "../services/systemoneActivity.js";
 import { saveRequestUsage, saveRequestDetail } from "@/lib/usageDb.js";
 import { AI_PROVIDERS } from "@/shared/constants/providers.js";
+import { isProviderDisabled } from "@/shared/utils/providerAvailability.js";
 
 function persistSystemoneTelemetry({
   result,
@@ -171,15 +173,20 @@ export async function handleSystemone(request) {
     log.info("ROUTING", `Provider: ${provider}, Model: ${model}`);
   }
 
-  // noAuth providers (e.g. local laya / ollaya) — no stored connection/credentials needed
+  // noAuth providers (e.g. local ollaya) — no stored connection/credentials needed
   const resolvedProvider = AI_PROVIDERS[provider];
   if (resolvedProvider?.noAuth || resolvedProvider?.authType === "none") {
+    if (isProviderDisabled(provider, { disabledProviders: settings?.disabledProviders })) {
+      log.warn("SYSTEMONE", `Provider disabled: ${provider}`);
+      return errorResponse(HTTP_STATUS.BAD_REQUEST, `Provider is disabled: ${provider}`);
+    }
     const start = Date.now();
     const result = await handleSystemoneCore({
       body,
       modelInfo: { provider, model },
       credentials: null,
       resolveCredentials: resolveSystemoneHopCredentials,
+      onAttemptStart: createSystemoneAttemptTracker(),
       log,
       signal: request?.signal,
     });
@@ -239,6 +246,7 @@ export async function handleSystemone(request) {
       body,
       modelInfo: { provider, model, ...(customUpstreamModelId ? { upstreamModelId: customUpstreamModelId } : {}) },
       credentials: refreshedCredentials,
+      onAttemptStart: createSystemoneAttemptTracker(),
       log,
       signal: request?.signal,
       onRequestSuccess: async () => {

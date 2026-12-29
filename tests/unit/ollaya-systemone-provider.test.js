@@ -69,8 +69,8 @@ describe("Ollaya System One provider (registry)", () => {
     expect(entry.models.every((m) => m.kind === "systemone")).toBe(true);
   });
 
-  it("keeps laya registered alongside ollaya (9ROUTER-INV-7)", () => {
-    expect(REGISTRY.find((e) => e.id === "laya")).toBeDefined();
+  it("does not register retired legacy laya provider (p998)", () => {
+    expect(REGISTRY.find((e) => e.id === "laya")).toBeUndefined();
   });
 
   it("documents failover to openrouter/perplexity/pplx-decider-v1.3:free then opencode-zen/jev-1.13-free in ollaya notice", () => {
@@ -90,10 +90,11 @@ describe("Ollaya System One provider (registry)", () => {
 });
 
 describe("System One failover topology lives in open-sse/config (AGENTS.md: no hardcode outside config/)", () => {
-  it("SYSTEMONE_FAILOVER defines 2-hop ollaya ladder (openrouter -> opencode-zen), selective 422 overflow, and preserves laya 1-hop (9ROUTER-INV-7)", () => {
+  it("SYSTEMONE_FAILOVER defines 2-hop ollaya ladder (openrouter -> opencode-zen), selective 422 overflow, and omits retired laya", () => {
     expect(SYSTEMONE_LOCAL_TIMEOUT_MS).toBe(5000);
     expect(SYSTEMONE_CLOUD_HOP_TIMEOUT_MS).toBe(2000);
     expect(SYSTEMONE_FAILOVER.openrouter).toBeUndefined();
+    expect(SYSTEMONE_FAILOVER.laya).toBeUndefined();
 
     expect(SYSTEMONE_FAILOVER.ollaya.label).toBe("Ollaya");
     expect(SYSTEMONE_FAILOVER.ollaya.timeoutMs).toBe(5000);
@@ -116,13 +117,6 @@ describe("System One failover topology lives in open-sse/config (AGENTS.md: no h
         credentials: { accessToken: "public" },
       },
     ]);
-
-    expect(SYSTEMONE_FAILOVER.laya).toEqual({
-      label: "Laya",
-      timeoutMs: 5000,
-      statuses: [502, 503, 504],
-      next: { provider: "opencode-zen", model: "jev-1.13-free", credentials: { accessToken: "public" } },
-    });
   });
 
   it("resolveSystemoneLocalTimeoutMs accepts valid positive integers and falls back to 5000 on invalid inputs", () => {
@@ -857,5 +851,76 @@ describe("Ollaya 2-hop hybrid failover ladder, selective 422 overflow, AbortSign
     expect(res.success).toBe(false);
     expect(res.aborted).toBe(true);
     expect(res.status).toBe(408);
+  });
+
+  it("invokes onAttemptStart before each upstream fetch and finishes with failed=true on upstream error and failed=false on success", async () => {
+    const events = [];
+    const resolveCredentials = vi.fn(async () => ({
+      connectionId: "conn-or-activity",
+      apiKey: "sk-or-activity-redacted",
+    }));
+    const fetchMock = vi.fn(async (url) => {
+      events.push(`fetch:${url}`);
+      if (url.includes(OLLAYA_HOST)) {
+        throw new Error(`connect ECONNREFUSED ${OLLAYA_HOST}`);
+      }
+      if (url.includes(OPENROUTER_URL)) {
+        return ok({ model: "perplexity/pplx-decider-v1.3:free", answers: { q: { type: "noul", noul: 0.9 } } });
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onAttemptStart = vi.fn(({ provider, model, connectionId, attemptIndex }) => {
+      events.push(`start:${attemptIndex}:${provider}:${model}:${connectionId ?? "none"}`);
+      return (failed) => {
+        events.push(`end:${attemptIndex}:${provider}:failed=${Boolean(failed)}`);
+      };
+    });
+
+    const res = await handleSystemoneCore({
+      body,
+      modelInfo: { provider: "ollaya", model: "pplx-decider:flash-fp16" },
+      credentials: null,
+      resolveCredentials,
+      onAttemptStart,
+      log: { warn: vi.fn(), debug: vi.fn() },
+    });
+
+    expect(res.success).toBe(true);
+    expect(events).toEqual([
+      "start:0:ollaya:pplx-decider:flash-fp16:none",
+      `fetch:http://${OLLAYA_HOST}/v1/systemone`,
+      "end:0:ollaya:failed=true",
+      "start:1:openrouter:perplexity/pplx-decider-v1.3:free:conn-or-activity",
+      `fetch:https://${OPENROUTER_URL}`,
+      "end:1:openrouter:failed=false",
+    ]);
+  });
+
+  it("finishes onAttemptStart handle with failed=false when caller AbortSignal aborts in flight", async () => {
+    const finishes = [];
+    const fetchMock = vi.fn((_url, init) => abortableHangFetch(init));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const callerController = new AbortController();
+    const onAttemptStart = vi.fn(({ provider }) => (failed) => {
+      finishes.push({ provider, failed });
+    });
+
+    const promise = handleSystemoneCore({
+      body,
+      modelInfo: { provider: "ollaya", model: "pplx-decider:flash-fp16" },
+      credentials: null,
+      onAttemptStart,
+      signal: callerController.signal,
+    });
+
+    expect(onAttemptStart).toHaveBeenCalledTimes(1);
+    callerController.abort(new Error("client aborted"));
+    const res = await promise;
+
+    expect(res.aborted).toBe(true);
+    expect(finishes).toEqual([{ provider: "ollaya", failed: false }]);
   });
 });

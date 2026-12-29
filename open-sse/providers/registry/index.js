@@ -140,7 +140,6 @@ import p135 from "./minimax-code-global.js";
 import p136 from "./bedrock.js";
 import p137 from "./bedrock-xai.js";
 // import p138 from "./nous.js"; // deduplicated in favor of p999 (9ROUTER-INV-1)
-import p998 from "./laya.js";
 import p997 from "./ollaya.js";
 import p140 from "./deepseek-web.js";
 import p143 from "./gemini-web.js";
@@ -298,7 +297,6 @@ export default [
   p136,
   p137,
   // p138,
-  p998,
   p997,
   p140,
   p143,

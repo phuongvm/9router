@@ -18,15 +18,15 @@ The `handleSystemoneCore` function SHALL return a normalized `usage` object cont
 The `handleSystemone` function SHALL persist usage metrics via `saveRequestUsage` and request metadata via `saveRequestDetail` for all successful System One requests, recording the actual serving provider and model alongside failover provenance metadata (including `failoverChain` on multi-hop cascades) when failover occurs.
 
 #### Scenario: Storing usage and detail for noAuth System One provider
-- **WHEN** a client executes a System One evaluation targeting an unauthenticated local provider such as Laya or Ollaya and the local provider responds directly
+- **WHEN** a client executes a System One evaluation targeting an unauthenticated local provider such as `ollaya` and the local provider responds directly
 - **THEN** 9Router calls `saveRequestUsage` with `provider` and `model` matching the local provider, the normalized `tokens` object, `status: "success"`, and `meta: { servedBy: "<provider>/<model>", failover: false }`
 - **AND** calls `saveRequestDetail` with latency, request payload, response data, `meta`, and `status: "success"`
 - **AND** the evaluation is visible in recent requests analytics.
 
 #### Scenario: Recording actual serving provider when local System One fails over to cloud
-- **WHEN** a client executes `POST /v1/systemone` targeting `ollaya/pplx-decider:flash-fp16` or `laya/laya-auto`, the local endpoint fails or times out, and `opencode-zen/jev-1.13-free` serves the HTTP 200 response
-- **THEN** 9Router calls `saveRequestUsage` and `saveRequestDetail` with `provider: "opencode-zen"`, `model: "jev-1.13-free"`, `status: "success"`, and `meta` containing `servedBy: "opencode-zen/jev-1.13-free"`, `failover: true`, `requestedProvider`, `requestedModel`, and `failoverReason`
-- **AND** daily provider/model aggregations in `usageDaily` attribute the request to `opencode-zen` / `jev-1.13-free` rather than `ollaya` or `laya`.
+- **WHEN** a client executes `POST /v1/systemone` targeting `ollaya/pplx-decider:flash-fp16`, the local endpoint fails or times out, Hop 1 OpenRouter fails or is skipped, and `opencode-zen/jev-1.13-free` serves the HTTP 200 response
+- **THEN** 9Router calls `saveRequestUsage` and `saveRequestDetail` with `provider: "opencode-zen"`, `model: "jev-1.13-free"`, `status: "success"`, and `meta` containing `servedBy: "opencode-zen/jev-1.13-free"`, `failover: true`, `requestedProvider: "ollaya"`, `requestedModel: "pplx-decider:flash-fp16"`, and `failoverReason`
+- **AND** daily provider/model aggregations in `usageDaily` attribute the request to `opencode-zen` / `jev-1.13-free` rather than `ollaya`.
 
 #### Scenario: Recording OpenRouter Hop 1 attribution when local Ollaya fails over to OpenRouter
 - **WHEN** a client executes `POST /v1/systemone` targeting `ollaya/pplx-decider:flash-fp16`, local Ollaya fails or returns HTTP `422` context overflow, and Hop 1 `openrouter/perplexity/pplx-decider-v1.3:free` serves the HTTP 200 response

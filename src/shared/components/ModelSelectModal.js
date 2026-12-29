@@ -12,6 +12,7 @@ import { parseSearchQuery, matchesSearch } from "@/shared/utils/modelSearchFilte
 import { getDeactivatedProviderIds } from "@/shared/utils/connectionStatus";
 import { translate } from "@/i18n/runtime";
 import { NO_AUTH_PROVIDER_IDS, LIVE_CATALOG_PROVIDERS, TYPED_KINDS, buildStandardProviderModels, cleanCatalogModelId, liveModelCaps } from "@/shared/utils/selectableModels";
+import { filterEnabledNoAuthProviderIds, isProviderDisabled } from "@/shared/utils/providerAvailability";
 
 // Provider order: OAuth first, then Free Tier, then API Key (matches dashboard/providers)
 const PROVIDER_ORDER = [
@@ -42,6 +43,7 @@ export default function ModelSelectModal({
   // Live-fetched connections on modal open, fallback to activeProviders prop
   const [fetchedConnections, setFetchedConnections] = useState(null);
   const [liveModelsByProvider, setLiveModelsByProvider] = useState({});
+  const [disabledProviders, setDisabledProviders] = useState([]);
 
   const fetchConnections = async () => {
     try {
@@ -50,10 +52,12 @@ export default function ModelSelectModal({
       const data = await res.json();
       setFetchedConnections(data.connections || []);
       setLiveModelsByProvider(data.liveModels || {});
+      setDisabledProviders(data.disabledProviders || []);
     } catch (error) {
       console.error("Error fetching providers in ModelSelectModal:", error);
       setFetchedConnections([]);
       setLiveModelsByProvider({});
+      setDisabledProviders([]);
     }
   };
 
@@ -163,11 +167,15 @@ export default function ModelSelectModal({
 
     // Get all active provider IDs from connections (filtered by kindFilter if set)
     const activeConnectionIds = filteredActiveProviders.map(p => p.provider);
+    const availability = { disabledProviders, disabledModels };
 
-    // No-auth providers: filter by kindFilter as well
-    const noAuthIds = (kindFilter
-      ? NO_AUTH_PROVIDER_IDS.filter((id) => (AI_PROVIDERS[id]?.serviceKinds || ["llm"]).includes(kindFilter))
-      : NO_AUTH_PROVIDER_IDS).filter((id) => !deactivatedProviderIds.has(id));
+    // No-auth providers: filter by kindFilter and availability as well
+    const noAuthIds = filterEnabledNoAuthProviderIds(
+      kindFilter
+        ? NO_AUTH_PROVIDER_IDS.filter((id) => (AI_PROVIDERS[id]?.serviceKinds || ["llm"]).includes(kindFilter))
+        : NO_AUTH_PROVIDER_IDS,
+      availability,
+    ).filter((id) => !deactivatedProviderIds.has(id));
 
     // Compatible nodes (OpenAI/Anthropic Compatible) that already have user-added
     // custom models should be selectable even without an API-key connection. Local /
@@ -191,7 +199,7 @@ export default function ModelSelectModal({
       ...activeConnectionIds,  // Only connected providers
       ...noAuthIds,            // No-auth providers (kind-filtered)
       ...compatibleNodeIds,    // Compatible nodes with user-added models
-    ].filter((id) => !deactivatedProviderIds.has(id)));
+    ].filter((id) => !deactivatedProviderIds.has(id) && !isProviderDisabled(id, availability)));
 
     // Sort by PROVIDER_ORDER
     const sortedProviderIds = [...providerIdsToShow].sort((a, b) => {
@@ -387,7 +395,7 @@ export default function ModelSelectModal({
     });
 
     return groups;
-  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, disabledModels, kindFilter, effectiveConnections, deactivatedProviderIds, liveModelsByProvider]);
+  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, disabledModels, disabledProviders, kindFilter, effectiveConnections, deactivatedProviderIds, liveModelsByProvider]);
 
   // Parse search query into structured query (regex, positive tokens, negative tokens)
   const parsedQuery = useMemo(() => parseSearchQuery(searchQuery), [searchQuery]);

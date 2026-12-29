@@ -21,6 +21,7 @@ const db = vi.hoisted(() => ({
   getCombos: vi.fn(async () => []),
   getCustomModels: vi.fn(async () => []),
   getModelAliases: vi.fn(async () => ({})),
+  getSettings: vi.fn(async () => ({ disabledProviders: [] })),
 }));
 
 const disabledDb = vi.hoisted(() => ({
@@ -42,9 +43,16 @@ const { getThinkingLevels } = await import("../../open-sse/providers/thinkingLev
 const { buildModelsList, resetOpencodeModelsCache } = await import(
   "../../src/app/api/v1/models/route.js"
 );
+const { buildModelGroups } = await import("../../src/shared/utils/selectableModels.js");
 
 afterAll(() => {
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  try {
+    global._dbAdapter?.instance?.close?.();
+  } catch {}
+  delete global._dbAdapter;
+  try {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  } catch {}
 });
 
 describe("issue #6201: /v1/models hot-path and opencode caching", () => {
@@ -60,6 +68,7 @@ describe("issue #6201: /v1/models hot-path and opencode caching", () => {
       },
     ]);
     disabledDb.getDisabledModels.mockResolvedValue({});
+    db.getSettings.mockResolvedValue({ disabledProviders: [] });
   });
 
   it("throttles fs.statSync in catalogOverride within the TTL window and re-stats after invalidateCatalog", () => {
@@ -136,6 +145,53 @@ describe("issue #6201: /v1/models hot-path and opencode caching", () => {
     } finally {
       globalThis.fetch = prevFetch;
     }
+  });
+
+  it("skips opencode live fetch and models when settings.disabledProviders includes 'opencode'", async () => {
+    db.getSettings.mockResolvedValue({ disabledProviders: ["opencode"] });
+    const fetchMock = vi.fn(async () => {
+      throw new Error("should not fetch disabled opencode provider");
+    });
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = fetchMock;
+    try {
+      const models = await buildModelsList(["llm"]);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(models.some((m) => m.owned_by === "opencode" || m.owned_by === "oc")).toBe(false);
+      expect(models.some((m) => m.id.endsWith("/claude-haiku-5-5"))).toBe(true);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it("filters disabled noAuth providers out of buildModelGroups (LLM and systemone pickers)", () => {
+    const enabledLlm = buildModelGroups({ connections: [], disabledProviders: [] });
+    expect(enabledLlm.opencode).toBeDefined();
+
+    const disabledLlm = buildModelGroups({ connections: [], disabledProviders: ["opencode"] });
+    expect(disabledLlm.opencode).toBeUndefined();
+
+    const wildcardDisabledLlm = buildModelGroups({
+      connections: [],
+      disabledProviders: [],
+      disabledModels: { oc: ["*"] },
+    });
+    expect(wildcardDisabledLlm.opencode).toBeUndefined();
+
+    const enabledSystemone = buildModelGroups({
+      connections: [],
+      kindFilter: "systemone",
+      disabledProviders: [],
+    });
+    expect(enabledSystemone.ollaya).toBeDefined();
+    expect(enabledSystemone.laya).toBeUndefined();
+
+    const disabledSystemone = buildModelGroups({
+      connections: [],
+      kindFilter: "systemone",
+      disabledProviders: ["ollaya"],
+    });
+    expect(disabledSystemone.ollaya).toBeUndefined();
   });
 
   it("applies failure backoff when opencode live fetch fails so subsequent calls do not hang", async () => {

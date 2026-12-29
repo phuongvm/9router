@@ -1,5 +1,7 @@
 import { readProviderCatalogs } from "@/lib/db/repos/connectionsRepo.js";
+import * as localDb from "@/lib/localDb";
 import { activeCatalogProviders, catalogModelsByProvider } from "@/shared/utils/selectableModels";
+import { normalizeDisabledProviders } from "@/shared/utils/providerAvailability";
 import { NextResponse } from "next/server";
 import {
   getProviderConnections,
@@ -74,11 +76,21 @@ export async function GET(request) {
       };
     });
 
+    let disabledProviders = [];
+    try {
+      const settings = typeof localDb.getSettings === "function" ? await localDb.getSettings() : {};
+      disabledProviders = normalizeDisabledProviders(settings?.disabledProviders);
+    } catch { }
+
     if (request?.url && new URL(request.url).searchParams.get("include") === "models") {
       const catalogs = await readProviderCatalogs(activeCatalogProviders(connections));
-      return NextResponse.json({ connections: safeConnections, liveModels: catalogModelsByProvider(catalogs) });
+      return NextResponse.json({
+        connections: safeConnections,
+        liveModels: catalogModelsByProvider(catalogs),
+        disabledProviders,
+      });
     }
-    return NextResponse.json({ connections: safeConnections });
+    return NextResponse.json({ connections: safeConnections, disabledProviders });
   } catch (error) {
     console.log("Error fetching providers:", error);
     return NextResponse.json({ error: "Failed to fetch providers" }, { status: 500 });

@@ -32,10 +32,18 @@ describe("providers status filter", () => {
     );
   });
 
-  it("treats noAuth providers as active even with no stored connection", () => {
+  it("treats enabled noAuth providers as active even with no stored connection", () => {
     expect(getConnectionStatus({ total: 0, allDisabled: false }, true)).toBe(
       "active",
     );
+  });
+
+  it("classifies disabled noAuth providers as inactive rather than active or none", () => {
+    const disabledNoAuthStats = { total: 0, allDisabled: true };
+    expect(getConnectionStatus(disabledNoAuthStats, true)).toBe("inactive");
+    expect(matchesStatusFilter("inactive", disabledNoAuthStats, true)).toBe(true);
+    expect(matchesStatusFilter("active", disabledNoAuthStats, true)).toBe(false);
+    expect(matchesStatusFilter("none", disabledNoAuthStats, true)).toBe(false);
   });
 
   it("matchesStatusFilter always passes for 'all'", () => {
@@ -67,5 +75,19 @@ describe("provider card order", () => {
       "Priority connected", "Alpha ready", "Zulu connected", "Unconfigured", "Disabled", "Unhealthy",
     ]);
     expect(providers[0].info.name).toBe("Unconfigured");
+  });
+
+  it("demotes disabled noAuth provider cards below enabled noAuth and active providers", () => {
+    const card = (name, priority, stats = {}, noAuth = false) => ({ info: { name, priority, noAuth }, stats });
+    const providers = [
+      card("Disabled OpenCode Free", 1, { total: 0, allDisabled: true }, true),
+      card("Enabled Ollaya", 50, { total: 0, allDisabled: false }, true),
+      card("Active OpenRouter", 20, { total: 1, allDisabled: false, hasActiveConnection: true }, false),
+    ];
+    expect(sortProviderCards(providers).map(({ info }) => info.name)).toEqual([
+      "Active OpenRouter",
+      "Enabled Ollaya",
+      "Disabled OpenCode Free",
+    ]);
   });
 });

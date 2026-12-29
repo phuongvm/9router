@@ -45,7 +45,6 @@ export function isSystemoneContextOverflowError(status, message) {
  * Local System One failover table.
  * - `ollaya`: ordered 2-hop hybrid cloud ladder (`openrouter/perplexity/pplx-decider-v1.3:free`
  *   -> `opencode-zen/jev-1.13-free`) with selective >8K HTTP 422 overflow routing.
- * - `laya`: 1-hop failover to `opencode-zen/jev-1.13-free` (preserves 9ROUTER-INV-7).
  */
 export const SYSTEMONE_FAILOVER = {
   ollaya: {
@@ -69,13 +68,6 @@ export const SYSTEMONE_FAILOVER = {
         credentials: { accessToken: "public" },
       },
     ],
-  },
-  laya: {
-    label: "Laya",
-    timeoutMs: SYSTEMONE_LOCAL_TIMEOUT_MS,
-    statuses: [502, 503, 504],
-    // noAuth free lane: accessToken "public" is the credential stub.
-    next: { provider: "opencode-zen", model: "jev-1.13-free", credentials: { accessToken: "public" } },
   },
 };
 

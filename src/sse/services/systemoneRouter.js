@@ -2,9 +2,12 @@ import { getModelInfo } from "../services/model.js";
 import { getProviderCredentials } from "../services/auth.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { resolveSystemoneHopCredentials } from "./systemoneCredentials.js";
+import { createSystemoneAttemptTracker } from "./systemoneActivity.js";
 import { handleSystemoneCore } from "open-sse/handlers/systemoneCore.js";
+import * as localDb from "@/lib/localDb";
 import { saveRequestUsage, saveRequestDetail } from "@/lib/usageDb.js";
 import { AI_PROVIDERS } from "@/shared/constants/providers.js";
+import { isProviderDisabled } from "@/shared/utils/providerAvailability.js";
 import { DEFAULT_SYSTEMONE_ROUTER_MODEL } from "open-sse/config/systemoneConfig.js";
 import {
   DEFAULT_SYSTEMONE_TIMEOUT_MS,
@@ -70,6 +73,19 @@ export async function resolveSmartChoice({
     const resolvedProvider = AI_PROVIDERS[provider];
     const isNoAuth = !!(resolvedProvider?.noAuth || resolvedProvider?.authType === "none");
 
+    if (isNoAuth) {
+      let settings = null;
+      try {
+        settings = typeof localDb.getSettings === "function" ? await localDb.getSettings() : null;
+      } catch {
+        settings = null;
+      }
+      if (isProviderDisabled(provider, { disabledProviders: settings?.disabledProviders })) {
+        log?.warn?.("COMBO", `smart-router: router provider "${provider}" is disabled`);
+        return null;
+      }
+    }
+
     const credentials = isNoAuth ? null : await getProviderCredentials(provider, new Set(), model);
     if (!credentials && !isNoAuth) {
       log?.warn?.("COMBO", `smart-router: no credentials available for router provider "${provider}"`);
@@ -133,6 +149,7 @@ export async function resolveSmartChoice({
       modelInfo: { provider, model },
       credentials: refreshedCredentials,
       resolveCredentials: resolveSystemoneHopCredentials,
+      onAttemptStart: createSystemoneAttemptTracker(),
       log,
       onRequestSuccess: () => {},
       signal: controller.signal,

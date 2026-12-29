@@ -22,9 +22,14 @@ vi.mock("@/models", () => ({
 vi.mock("@/lib/disabledModelsDb", () => ({
   getDisabledModels: vi.fn(async () => ({})),
 }));
+vi.mock("@/lib/localDb", () => ({
+  getSettings: vi.fn(async () => ({ disabledProviders: [] })),
+}));
 
 import { GET } from "@/app/api/models/route.js";
 import { getCustomModels } from "@/models";
+import { getDisabledModels } from "@/lib/disabledModelsDb";
+import { getSettings } from "@/lib/localDb";
 
 function jsonRes(obj) {
   return { json: async () => obj };
@@ -40,6 +45,8 @@ async function fetchModels() {
 
 beforeEach(() => {
   vi.mocked(getCustomModels).mockClear();
+  vi.mocked(getDisabledModels).mockResolvedValue({});
+  vi.mocked(getSettings).mockResolvedValue({ disabledProviders: [] });
 });
 
 describe("/api/models — custom-model shadow dedupe", () => {
@@ -71,5 +78,25 @@ describe("/api/models — custom-model shadow dedupe", () => {
     // would miss it entirely and fall to the 200k context floor.
     expect(kept.caps.contextWindow).toBe(1000000);
     expect(kept.caps.maxOutput).toBe(200000);
+  });
+
+  it("excludes disabled noAuth provider models (registry + custom) via settings.disabledProviders and legacy wildcard", async () => {
+    const baseline = await fetchModels();
+    expect(baseline.some((m) => m.provider === "opencode" || m.routedModel?.startsWith("oc/"))).toBe(true);
+
+    vi.mocked(getSettings).mockResolvedValueOnce({ disabledProviders: ["opencode"] });
+    vi.mocked(getCustomModels).mockResolvedValueOnce([
+      { providerAlias: "oc", id: "custom-oc-model", type: "llm", name: "custom-oc-model", caps: {} },
+    ]);
+    const disabledViaSettings = await fetchModels();
+    expect(
+      disabledViaSettings.some((m) => m.provider === "opencode" || m.provider === "oc" || m.routedModel?.startsWith("oc/"))
+    ).toBe(false);
+
+    vi.mocked(getDisabledModels).mockResolvedValueOnce({ oc: ["*"] });
+    const disabledViaWildcard = await fetchModels();
+    expect(
+      disabledViaWildcard.some((m) => m.provider === "opencode" || m.provider === "oc" || m.routedModel?.startsWith("oc/"))
+    ).toBe(false);
   });
 });
