@@ -16,7 +16,7 @@ import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { handleComboChat } from "open-sse/services/combo.js";
 import * as log from "../utils/logger.js";
-import { saveRequestUsage } from "@/lib/usageDb.js";
+import { saveRequestUsage, trackPendingRequest } from "@/lib/usageDb.js";
 import { isProviderDisabled } from "@/shared/utils/providerAvailability.js";
 
 // Providers that don't require credentials (noAuth)
@@ -65,7 +65,7 @@ export async function handleImageGeneration(request) {
     return handleComboChat({
       body,
       models: comboModels,
-      handleSingleModel: (b, m) => handleSingleModelImage(b, m, { wantsStream, binaryOutput, preferredConnectionId, apiKey, endpoint: url.pathname, settings }),
+      handleSingleModel: (b, m) => handleSingleModelImage(b, m, { wantsStream, binaryOutput, preferredConnectionId, apiKey, endpoint: url.pathname, settings, signal: request?.signal }),
       log,
       comboName: modelStr,
       comboStrategy,
@@ -73,10 +73,10 @@ export async function handleImageGeneration(request) {
     });
   }
 
-  return handleSingleModelImage(body, modelStr, { wantsStream, binaryOutput, preferredConnectionId, apiKey, endpoint: url.pathname, settings });
+  return handleSingleModelImage(body, modelStr, { wantsStream, binaryOutput, preferredConnectionId, apiKey, endpoint: url.pathname, settings, signal: request?.signal });
 }
 
-async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutput, preferredConnectionId, apiKey, endpoint, settings } = {}) {
+async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutput, preferredConnectionId, apiKey, endpoint, settings, signal } = {}) {
   const modelInfo = await getModelInfo(modelStr);
   if (!modelInfo.provider) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid model format");
 
@@ -94,13 +94,26 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
       log.warn("IMAGE", `Provider disabled: ${provider}`);
       return errorResponse(HTTP_STATUS.BAD_REQUEST, `Provider is disabled: ${provider}`);
     }
-    const result = await handleImageGenerationCore({
+    let pending = null;
+    try {
+      pending = trackPendingRequest(model, provider, null, true, false, "image");
+    } catch {
+      pending = null;
+    }
+    let result;
+    let attemptFailed = true;
+    try {
+      result = await handleImageGenerationCore({
       body,
       modelInfo: { provider, model },
       credentials: null,
       binaryOutput,
       onRequestSuccess: recordUsage,
     });
+      attemptFailed = !result?.success;
+    } finally {
+      pending?.finish?.(signal?.aborted ? false : attemptFailed);
+    }
     if (result.success) return result.response;
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "Image generation failed");
   }
@@ -138,7 +151,16 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
       continue;
     }
 
-    const result = await handleImageGenerationCore({
+    let pending = null;
+    try {
+      pending = trackPendingRequest(model, provider, credentials.connectionId, true, false, "image");
+    } catch {
+      pending = null;
+    }
+    let result;
+    let attemptFailed = true;
+    try {
+      result = await handleImageGenerationCore({
       body,
       modelInfo: { provider, model },
       credentials: refreshedCredentials,
@@ -162,6 +184,10 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
         }
       }
     });
+      attemptFailed = !result?.success;
+    } finally {
+      pending?.finish?.(signal?.aborted ? false : attemptFailed);
+    }
 
     if (result.success) return result.response;
 

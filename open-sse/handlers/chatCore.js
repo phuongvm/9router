@@ -32,6 +32,7 @@ import { compressWithHeadroom, formatHeadroomLog, formatHeadroomSizeLog, isHeadr
 import { compressWithPxpipe } from "../rtk/pxpipe.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { stripUnsupportedModalities } from "../translator/concerns/modality.js";
+import { detectRequiredCapabilities } from "../services/combo.js";
 import { prefetchRemoteImages } from "../translator/concerns/prefetch.js";
 import { defaultClaudeToolType, shouldDefaultClaudeToolType } from "../translator/concerns/toolCall.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
@@ -44,6 +45,21 @@ import { captureClaudeThinking, prepareClaudeTurns } from "../services/claudeThi
 export function stripContinuityFields(body) {
   if (Array.isArray(body?.messages)) body.messages = body.messages.map(cleanChatMessage);
   return body;
+}
+
+export function resolveChatServiceKind({ body, modelType, model } = {}) {
+  if (modelType === "imageToText") return "imageToText";
+  if (
+    modelType === "imageGen" ||
+    modelType === "image" ||
+    /image|imagen|image-generation/i.test(String(model || ""))
+  ) {
+    return "image";
+  }
+  if (modelType === "tts") return "tts";
+  if (modelType === "music" || modelType === "ttm") return "music";
+  if (detectRequiredCapabilities(body).has("vision")) return "imageToText";
+  return "llm";
 }
 
 /**
@@ -139,7 +155,8 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
 
   // Image generation models require non-streaming (Google v1internal:generateContent)
   const modelType = getModelType(alias, model);
-  const isImageGenModel = modelType === "imageGen" || /image|imagen|image-generation/i.test(model);
+  const chatServiceKind = resolveChatServiceKind({ body, modelType, model });
+  const isImageGenModel = modelType === "imageGen" || modelType === "image" || /image|imagen|image-generation/i.test(model);
   if (isImageGenModel && (provider === "antigravity" || provider === "gemini-cli")) {
     stream = false;
   }
@@ -360,7 +377,7 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
   if (targetFormat === FORMATS.CLAUDE) addDefaultThinking(translatedBody, provider, reasoning.policy);
 
   const executor = getExecutor(provider);
-  const pending = trackPendingRequest(model, provider, connectionId, true);
+  const pending = trackPendingRequest(model, provider, connectionId, true, false, chatServiceKind);
   const trackDone = () => pending?.finish();
   appendRequestLog({ model, provider, connectionId, status: "PENDING" }).catch(() => { });
 

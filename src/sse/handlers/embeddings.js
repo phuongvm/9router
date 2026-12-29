@@ -125,7 +125,7 @@ export async function handleEmbeddings(request) {
 
     let pending = null;
     try {
-      pending = usageDb.trackPendingRequest(model, provider, credentials.connectionId, true);
+      pending = usageDb.trackPendingRequest(model, provider, credentials.connectionId, true, false, "embedding");
     } catch {
       pending = null;
     }

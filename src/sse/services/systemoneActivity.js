@@ -14,7 +14,7 @@ export function createSystemoneAttemptTracker(trackFn) {
     try {
       const tracker = typeof trackFn === "function" ? trackFn : usageDb.trackPendingRequest;
       if (typeof tracker !== "function") return null;
-      pending = tracker(model, provider, connectionId, true);
+      pending = tracker(model, provider, connectionId, true, false, "systemone");
     } catch {
       return null;
     }

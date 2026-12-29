@@ -13,6 +13,7 @@ import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { isProviderDisabled } from "@/shared/utils/providerAvailability.js";
+import * as usageDb from "@/lib/usageDb.js";
 
 const NO_AUTH_VIDEO_PROVIDERS = new Set(["veoaifree-web"]);
 import * as log from "../utils/logger.js";
@@ -137,6 +138,7 @@ export async function handleVideoCreate(request, action) {
 
   const preferredConnectionId = request.headers.get("x-connection-id") || null;
   const idempotencyKey = request.headers.get("idempotency-key") || null;
+  const trackedVideoModel = model || action || "video";
 
   // noAuth providers — executor-driven generation, no credential needed
   if (NO_AUTH_VIDEO_PROVIDERS.has(provider)) {
@@ -145,7 +147,16 @@ export async function handleVideoCreate(request, action) {
       log.warn("VIDEO", `Provider disabled: ${provider}`);
       return errorResponse(HTTP_STATUS.BAD_REQUEST, `Provider is disabled: ${provider}`);
     }
-    const result = await handleVideoProxyCore({
+    let pending = null;
+    try {
+      pending = usageDb.trackPendingRequest(trackedVideoModel, provider, null, true, false, "video");
+    } catch {
+      pending = null;
+    }
+    let result;
+    let attemptFailed = true;
+    try {
+      result = await handleVideoProxyCore({
       provider,
       action,
       rawBody: forwardBody,
@@ -155,6 +166,10 @@ export async function handleVideoCreate(request, action) {
       signal: request.signal,
       log,
     });
+      attemptFailed = !result?.success;
+    } finally {
+      pending?.finish?.(request?.signal?.aborted ? false : attemptFailed);
+    }
     if (result.success) return result.response;
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "Video generation failed");
   }
@@ -180,7 +195,16 @@ export async function handleVideoCreate(request, action) {
 
     const refreshedCredentials = await checkAndRefreshToken(provider, credentials);
 
-    const result = await handleVideoProxyCore({
+    let pending = null;
+    try {
+      pending = usageDb.trackPendingRequest(trackedVideoModel, provider, credentials.connectionId, true, false, "video");
+    } catch {
+      pending = null;
+    }
+    let result;
+    let attemptFailed = true;
+    try {
+      result = await handleVideoProxyCore({
       provider,
       action,
       rawBody: forwardBody,
@@ -200,6 +224,10 @@ export async function handleVideoCreate(request, action) {
         });
       },
     });
+      attemptFailed = !result?.success;
+    } finally {
+      pending?.finish?.(request?.signal?.aborted ? false : attemptFailed);
+    }
 
     if (result.success) {
       await clearAccountError(credentials.connectionId, credentials, model);
