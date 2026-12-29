@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import REGISTRY from "../../open-sse/providers/registry/index.js";
 import { PROVIDER_MEDIA } from "../../open-sse/providers/index.js";
-import { getProvidersByKind } from "@/shared/constants/providers";
+import { AI_PROVIDERS, getProvidersByKind } from "@/shared/constants/providers";
+import { getProviderIconSrc } from "@/shared/utils/providerIcon.js";
 import { handleSystemoneCore } from "../../open-sse/handlers/systemoneCore.js";
 import {
   SYSTEMONE_CLOUD_HOP_TIMEOUT_MS,
@@ -55,6 +56,20 @@ describe("Ollaya System One provider (registry)", () => {
     const found = getProvidersByKind("systemone").find((p) => p.id === "ollaya");
     expect(found).toBeDefined();
     expect(found.alias).toBe("ollaya");
+  });
+
+  it("uses 'Ollaya Local' branding, ollaya.dev website, and valid 128x128 RGBA PNG icon", () => {
+    expect(entry.display?.name).toBe("Ollaya Local");
+    expect(entry.display?.website).toBe("https://ollaya.dev");
+    expect(AI_PROVIDERS.ollaya?.name).toBe("Ollaya Local");
+    expect(getProviderIconSrc("ollaya")).toBe("/providers/ollaya.png");
+
+    const png = readFileSync(new URL("../../public/providers/ollaya.png", import.meta.url));
+    expect(png.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    expect(png.subarray(12, 16).toString("ascii")).toBe("IHDR");
+    expect(png.readUInt32BE(16)).toBe(128);
+    expect(png.readUInt32BE(20)).toBe(128);
+    expect(png[25]).toBe(6); // RGBA color type
   });
 
   it("exposes the System-1 decision models", () => {

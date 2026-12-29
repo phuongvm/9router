@@ -5,11 +5,11 @@ export default {
   aliases: ["ollaya-local", "ollaya-system-one"],
   uiAlias: "ollaya",
   display: {
-    name: "Ollaya System One (Local GPU)",
+    name: "Ollaya Local",
     icon: "psychology",
     color: "#6366F1",
     textIcon: "OY",
-    website: "http://192.168.100.130:11435",
+    website: "https://ollaya.dev",
     notice: {
       text: "Ollaya Jev-compatible decision server on AGENT-4070 (RTX 4070 Ti SUPER, CUDA). Fails over to openrouter/perplexity/pplx-decider-v1.3:free, then opencode-zen/jev-1.13-free.",
       apiKeyUrl: "http://192.168.100.130:11435",

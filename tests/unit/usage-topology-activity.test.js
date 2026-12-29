@@ -235,7 +235,7 @@ describe("500ms activity flash hold and rapid-burst deadline extension", () => {
 describe("ProviderTopology static nodes & visible activeCount consistency", () => {
   it("computes RouterNode activeCount strictly from rendered providers without mounting transient failover nodes", () => {
     const providers = [
-      { provider: "ollaya", name: "Ollaya System One (Local GPU)" },
+      { provider: "ollaya", name: "Ollaya Local" },
       { provider: "selfhosted-embedding", name: "Self-Hosted Embedding" },
     ];
 
