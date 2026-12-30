@@ -767,7 +767,7 @@ describe("System One Smart Combo Router", () => {
     it("defines DEFAULT_SYSTEMONE_ROUTER_MODEL in open-sse/config/systemoneConfig.js and re-exports it", async () => {
       const config = await import("../../open-sse/config/systemoneConfig.js");
       const router = await import("../../open-sse/services/systemoneRouter.js");
-      expect(config.DEFAULT_SYSTEMONE_ROUTER_MODEL).toBe("ollaya/pplx-decider:flash-fp16");
+      expect(config.DEFAULT_SYSTEMONE_ROUTER_MODEL).toBe("ollaya/credence:e4b-calibrated");
       expect(router.DEFAULT_SYSTEMONE_ROUTER_MODEL).toBe(config.DEFAULT_SYSTEMONE_ROUTER_MODEL);
     });
 
@@ -775,11 +775,13 @@ describe("System One Smart Combo Router", () => {
       const { readFileSync } = await import("fs");
       const { fileURLToPath } = await import("url");
       const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
-      const literal = "ollaya/pplx-decider:flash-fp16";
-      expect(read("../../open-sse/services/systemoneRouter.js")).not.toContain(literal);
-      const page = read("../../src/app/(dashboard)/dashboard/combos/page.js");
-      expect(page).not.toContain(literal);
-      expect(page).toContain("DEFAULT_SYSTEMONE_ROUTER_MODEL");
+      for (const literal of ["ollaya/credence:e4b-calibrated", "ollaya/pplx-decider:flash-fp16"]) {
+        expect(read("../../open-sse/services/systemoneRouter.js")).not.toContain(literal);
+        expect(read("../../src/sse/services/systemoneRouter.js")).not.toContain(literal);
+        const page = read("../../src/app/(dashboard)/dashboard/combos/page.js");
+        expect(page).not.toContain(literal);
+      }
+      expect(read("../../src/app/(dashboard)/dashboard/combos/page.js")).toContain("DEFAULT_SYSTEMONE_ROUTER_MODEL");
     });
   });
 });

@@ -1,7 +1,7 @@
 // System One (decision models) routing config — consumed by handlers/systemoneCore.js
 
 // Default System One model that decides Smart Router combo routing (local Ollaya engine).
-export const DEFAULT_SYSTEMONE_ROUTER_MODEL = "ollaya/pplx-decider:flash-fp16";
+export const DEFAULT_SYSTEMONE_ROUTER_MODEL = "ollaya/credence:e4b-calibrated";
 
 function parsePositiveIntTimeoutMs(raw, def) {
   if (typeof raw === "number") {
