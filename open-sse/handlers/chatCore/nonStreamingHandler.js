@@ -76,6 +76,28 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
   if (targetFormat === FORMATS.OPENAI && sourceFormat === FORMATS.CLAUDE) {
     return openAICompletionToClaudeMessage(responseBody);
   }
+  if (targetFormat === FORMATS.OPENAI_RESPONSES && sourceFormat === FORMATS.OPENAI) {
+    const usage = responseBody?.usage;
+    if (!usage || typeof usage !== "object") return responseBody;
+    const reasoningTokens =
+      usage.output_tokens_details?.reasoning_tokens ||
+      usage.completion_tokens_details?.reasoning_tokens ||
+      usage.reasoning_tokens ||
+      0;
+    if (reasoningTokens > 0 && !usage.completion_tokens_details?.reasoning_tokens) {
+      return {
+        ...responseBody,
+        usage: {
+          ...usage,
+          completion_tokens_details: {
+            ...usage.completion_tokens_details,
+            reasoning_tokens: reasoningTokens,
+          },
+        },
+      };
+    }
+    return responseBody;
+  }
   if (targetFormat === FORMATS.OPENAI) return responseBody;
 
   // Gemini / Antigravity
