@@ -156,7 +156,10 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
     let attemptFailed = true;
     let result;
     try {
-      result = await handleTtsCore({ provider, model, input: body.input, credentials, responseFormat, language, style, options: body });
+      result = await handleTtsCore({
+        provider, model, input: body.input, credentials, responseFormat, language, style, options: body,
+        signal, outboundProxyEnabled: settings.outboundProxyEnabled,
+      });
       attemptFailed = !result?.success;
     } finally {
       pending?.finish?.(signal?.aborted ? false : attemptFailed);

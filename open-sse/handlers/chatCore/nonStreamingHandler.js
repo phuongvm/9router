@@ -6,7 +6,7 @@ import { addBufferToUsage, filterUsageForFormat } from "../../utils/usageTrackin
 import { createErrorResult } from "../../utils/error.js";
 import { upstreamResponseHeaders } from "../../utils/upstreamHeaders.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
-import { parseSSEToOpenAIResponse } from "./sseToJsonHandler.js";
+import { normalizeChatReasoning, parseSSEToOpenAIResponse } from "./sseToJsonHandler.js";
 import { unwrapClineEnvelope } from "../../shared/clineEnvelope.js";
 import { buildRequestDetail, extractRequestConfig, extractUsageFromResponse, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
@@ -228,7 +228,8 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
 
   // Ollama
   if (targetFormat === FORMATS.OLLAMA) {
-    const result = ollamaBodyToOpenAI(responseBody);
+    const result = Array.isArray(responseBody.choices) && responseBody.choices[0]?.message
+      ? responseBody : ollamaBodyToOpenAI(responseBody);
     if (sourceFormat === FORMATS.CLAUDE) {
       return openAICompletionToClaudeMessage(result);
     }
@@ -243,6 +244,7 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
   }
   if (sourceFormat === FORMATS.OPENAI_RESPONSES && responseBody?.choices) {
     return openAICompletionToResponses(responseBody, customToolNames);
+
   }
 
   return responseBody;
@@ -307,6 +309,9 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
   saveUsageStats({ provider, model, tokens: usage, connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true });
   if (log?.line) log.line(reqTag, "📊", formatDoneLine({ usage, latency: { total: Date.now() - requestStartTime } }));
 
+  if (provider === "opencode" && targetFormat === FORMATS.OPENAI && sourceFormat !== targetFormat) {
+    normalizeChatReasoning(responseBody, provider);
+  }
   const translatedResponse = needsTranslation(targetFormat, sourceFormat)
     ? translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames, toolNameMap)
     : responseBody;
@@ -343,15 +348,8 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
     translatedResponse.usage = filterUsageForFormat(addBufferToUsage(translatedResponse.usage), sourceFormat);
   }
 
-  // Strip reasoning_content only when content is non-empty.
-  // When content is empty (e.g. thinking models that used all tokens for reasoning),
-  // reasoning_content is the only useful output and must be preserved.
-  if (!isClaudeMessageResponse && !isResponsesResponse && translatedResponse?.choices) {
-    for (const choice of translatedResponse.choices) {
-      if (choice?.message?.reasoning_content && choice.message.content) {
-        delete choice.message.reasoning_content;
-      }
-    }
+  if (!isClaudeMessageResponse && !isResponsesResponse) {
+    normalizeChatReasoning(translatedResponse, provider);
   }
 
   reqLogger.logConvertedResponse(translatedResponse);

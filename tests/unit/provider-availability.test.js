@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   filterEnabledNoAuthProviderIds,
@@ -68,10 +69,17 @@ describe("providerAvailability pure deep module", () => {
 describe("settings.disabledProviders persistence and GET /api/providers snapshot", () => {
   const originalDataDir = process.env.DATA_DIR;
   let tempDir;
+  let authToken;
   let localDb;
   let disabledModelsDb;
   let settingsRoute;
   let providersRoute;
+
+  function authedRequest(url, init = {}) {
+    const headers = new Headers(init.headers);
+    headers.set("cookie", `auth_token=${encodeURIComponent(authToken)}`);
+    return new NextRequest(url, { ...init, headers });
+  }
 
   beforeAll(async () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-provider-avail-"));
@@ -83,6 +91,8 @@ describe("settings.disabledProviders persistence and GET /api/providers snapshot
 
     const dbIndex = await import("@/lib/db/index.js");
     await dbIndex.initDb();
+    const { createDashboardAuthToken } = await import("@/lib/auth/dashboardSession");
+    authToken = await createDashboardAuthToken();
     localDb = await import("@/lib/localDb.js");
     disabledModelsDb = await import("@/lib/disabledModelsDb.js");
     settingsRoute = await import("@/app/api/settings/route.js");
@@ -103,6 +113,23 @@ describe("settings.disabledProviders persistence and GET /api/providers snapshot
     else process.env.DATA_DIR = originalDataDir;
   });
 
+  it("rejects unauthenticated PATCH /api/settings and GET /api/providers when requireLogin=true", async () => {
+    const unauthedPatch = await settingsRoute.PATCH(
+      new NextRequest("http://localhost:20128/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ disabledProviders: ["oc"] }),
+      })
+    );
+    expect(unauthedPatch.status).toBe(401);
+    expect((await localDb.getSettings()).disabledProviders).toEqual([]);
+
+    const unauthedGet = await providersRoute.GET(
+      new NextRequest("http://localhost:20128/api/providers")
+    );
+    expect(unauthedGet.status).toBe(401);
+  });
+
   it("defaults disabledProviders to [] and persists canonical IDs via PATCH /api/settings without touching disabledModels", async () => {
     const initialSettings = await localDb.getSettings();
     expect(initialSettings.disabledProviders).toEqual([]);
@@ -110,7 +137,7 @@ describe("settings.disabledProviders persistence and GET /api/providers snapshot
     await disabledModelsDb.disableModels("oc", ["big-pickle"]);
 
     const disableRes = await settingsRoute.PATCH(
-      new Request("http://localhost:20128/api/settings", {
+      authedRequest("http://localhost:20128/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ disabledProviders: ["oc", "ollaya"] }),
@@ -121,7 +148,9 @@ describe("settings.disabledProviders persistence and GET /api/providers snapshot
     expect(disableJson.disabledProviders).toEqual(["ollaya", "opencode"]);
 
     // Both GET /api/providers branches include additive disabledProviders
-    const defaultGet = await providersRoute.GET(new Request("http://localhost:20128/api/providers"));
+    const defaultGet = await providersRoute.GET(
+      authedRequest("http://localhost:20128/api/providers")
+    );
     expect(defaultGet.status).toBe(200);
     expect(await defaultGet.json()).toMatchObject({
       connections: expect.any(Array),
@@ -129,7 +158,7 @@ describe("settings.disabledProviders persistence and GET /api/providers snapshot
     });
 
     const includeModelsGet = await providersRoute.GET(
-      new Request("http://localhost:20128/api/providers?include=models")
+      authedRequest("http://localhost:20128/api/providers?include=models")
     );
     expect(includeModelsGet.status).toBe(200);
     expect(await includeModelsGet.json()).toMatchObject({
@@ -140,7 +169,7 @@ describe("settings.disabledProviders persistence and GET /api/providers snapshot
 
     // Re-enabling clears disabledProviders while keeping per-model disabledModels untouched
     const enableRes = await settingsRoute.PATCH(
-      new Request("http://localhost:20128/api/settings", {
+      authedRequest("http://localhost:20128/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ disabledProviders: [] }),
@@ -154,7 +183,7 @@ describe("settings.disabledProviders persistence and GET /api/providers snapshot
   it("rejects malformed disabledProviders payloads on PATCH /api/settings with HTTP 400", async () => {
     for (const bad of ["opencode", [123], [""], ["   "]]) {
       const res = await settingsRoute.PATCH(
-        new Request("http://localhost:20128/api/settings", {
+        authedRequest("http://localhost:20128/api/settings", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ disabledProviders: bad }),
